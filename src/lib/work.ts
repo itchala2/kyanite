@@ -1,10 +1,10 @@
 import type { Chat, Given, Mode, Server, Skill, Tool, Work } from "./api";
 import type { Offered } from "./tools";
 
-// The tools Kyanite Core has of its own: working in a folder, and skills.
+// The tools Kyanite has of its own: working in a folder, and skills.
 // Working in a folder is done by src-tauri/src/work.rs. Whether it may is decided here.
 
-const own = (id: string): Server => ({ id, name: "Kyanite Core", command: "", args: [], env: {}, url: "", headers: {}, on: true, rules: {} });
+const own = (id: string): Server => ({ id, name: "Kyanite", command: "", args: [], env: {}, url: "", headers: {}, on: true, rules: {} });
 export const WORK = own("own:work");
 export const SKILLS = own("own:skills");
 
@@ -83,8 +83,8 @@ export function skillNamed(name: string, chat: Chat, auto: Skill[]): Given | Ski
   return all.find((s) => slug(s.name) === slug(name));
 }
 
-/** What the Kyanite app is told of a tool of ours: by the names it knows from other agents. */
-export function forKyanite({ server, tool }: Offered, args: Record<string, unknown>, folder: string): { tool_name: string; tool_input: Record<string, unknown> } | null {
+/** What Kyanite Prism is told of a tool of ours: by the names it knows from other agents. */
+export function forPrism({ server, tool }: Offered, args: Record<string, unknown>, folder: string): { tool_name: string; tool_input: Record<string, unknown> } | null {
   if (server.id !== WORK.id) return null;
   const at = (path: unknown) => (/^([a-z]:[\\/]|\/)/i.test(String(path)) ? String(path) : `${folder}/${path}`.replace(/\\/g, "/"));
   const file_path = at(args.path);

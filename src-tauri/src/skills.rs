@@ -27,7 +27,7 @@ pub struct Skill {
 pub struct Shelf {
     pub path: String,
     pub label: String,
-    /// It belongs to Kyanite Core, and can be changed here.
+    /// It belongs to Kyanite, and can be changed here.
     pub own: bool,
     /// You added the folder yourself.
     pub added: bool,

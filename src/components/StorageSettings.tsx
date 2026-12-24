@@ -11,7 +11,7 @@ const AGES: [number, string][] = [
   [365, "a year"],
 ];
 
-/** What Kyanite Core keeps on this PC, and the chats that were put away. */
+/** What Kyanite keeps on this PC, and the chats that were put away. */
 export function StorageSettings({ home, act, onLines, onProblem }: { home: string; act: ListActions; onLines: () => void; onProblem: (why: string | null) => void }) {
   const [room, setRoom] = useState<Awaited<ReturnType<typeof api.storage>> | null>(null);
   const [lines, setLines] = useState<ChatLine[]>([]);

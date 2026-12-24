@@ -1,6 +1,6 @@
-//! Kyanite Core: an app for talking to models that run on this computer.
+//! Kyanite: an app for talking to models that run on this computer.
 //!
-//! Not to be confused with "the Kyanite core", which is what the separate Kyanite app
+//! Not to be confused with "the core", which is what the separate app Kyanite Prism
 //! calls its own inner engine. The two share a design and nothing else.
 //!
 //! - `store`: settings and chats, kept as plain files in `~/.kyanite-core`
@@ -12,14 +12,14 @@
 //! - `work`: lets a model work in a folder, and undoes what it did
 //! - `speech`: turns what is said into text
 //! - `tools`: MCP servers, and using their tools
-//! - `kyanite`: tells the Kyanite app about the chats, while it is open
+//! - `prism`: tells Kyanite Prism about the chats, while it is open
 //! - `server`: the local endpoint the window talks to
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tauri::{window::{Color, Effect, EffectsBuilder}, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 mod engine;
-mod kyanite;
+mod prism;
 mod models;
 mod server;
 mod share;
@@ -94,7 +94,7 @@ pub fn run() {
         .setup(move |app| {
             tauri::async_runtime::spawn(async move {
                 state.ear.warm();
-                tauri::async_runtime::spawn(state.kyanite.clone().watch(state.tools.clone()));
+                tauri::async_runtime::spawn(state.prism.clone().watch(state.tools.clone()));
                 server::serve(state).await;
             });
             let window = app.get_webview_window("main").expect("the window is in tauri.conf.json");
@@ -110,7 +110,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Kyanite Core could not open its window")
+        .expect("Kyanite could not open its window")
         .run(move |app, event| {
             // The app is its main window: chats in windows of their own go with it.
             if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
@@ -121,7 +121,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 on_exit.engine.stop();
                 on_exit.bench.end();
-                let bye = async { tokio::time::timeout(std::time::Duration::from_secs(1), on_exit.kyanite.all_ended()).await };
+                let bye = async { tokio::time::timeout(std::time::Duration::from_secs(1), on_exit.prism.all_ended()).await };
                 let _ = tauri::async_runtime::block_on(bye);
             }
         });

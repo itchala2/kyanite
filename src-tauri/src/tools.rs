@@ -1,7 +1,7 @@
 //! Tools for models, from any MCP server: a program started here, or a web address.
 //! A server is started when a chat first wants it and ends with the app.
 
-use crate::{kyanite, store::{self, Server}};
+use crate::{prism, store::{self, Server}};
 use axum::http::{HeaderName, HeaderValue};
 use rmcp::{
     model::{CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation, JsonObject, ResourceContents, Tool},
@@ -45,8 +45,8 @@ pub struct Hub {
     list: Mutex<HashMap<String, Entry>>,
     /// Goes up with every change, so the window knows when to look again.
     news: watch::Sender<u64>,
-    /// The Kyanite app is known to be closed, so there is no use trying to reach its tools.
-    kyanite_shut: AtomicBool,
+    /// Kyanite Prism is known to be closed, so there is no use trying to reach its tools.
+    prism_shut: AtomicBool,
 }
 
 struct Handler {
@@ -112,7 +112,7 @@ fn reasons(error: &(dyn std::error::Error + 'static)) -> String {
 
 fn unreachable(server: &Server, why: String, log: &Log) -> String {
     if why.to_lowercase().contains("auth required") || why.contains("401") {
-        return "This server wants you to sign in, which Kyanite Core cannot do yet. If it can give you a key, put that under Headers.".into();
+        return "This server wants you to sign in, which Kyanite cannot do yet. If it can give you a key, put that under Headers.".into();
     }
     if !server.url.is_empty() {
         if why.contains("error sending request") {
@@ -182,7 +182,7 @@ async fn connect(server: &Server, handler: Handler, log: &Log) -> Result<(Runnin
 
 impl Hub {
     pub fn new() -> Self {
-        Hub { list: Mutex::default(), news: watch::channel(0).0, kyanite_shut: AtomicBool::new(false) }
+        Hub { list: Mutex::default(), news: watch::channel(0).0, prism_shut: AtomicBool::new(false) }
     }
 
     /// Changes whenever anything about any server does.
@@ -213,12 +213,12 @@ impl Hub {
         self.news.send_modify(|n| *n += 1);
     }
 
-    /// The Kyanite app was opened or closed: its tools come and go with it.
-    pub fn kyanite_is(self: &Arc<Self>, open: bool) {
-        self.kyanite_shut.store(!open, Relaxed);
-        self.list.lock().unwrap().retain(|_, e| !kyanite::is_it(&e.server.url));
+    /// Kyanite Prism was opened or closed: its tools come and go with it.
+    pub fn prism_is(self: &Arc<Self>, open: bool) {
+        self.prism_shut.store(!open, Relaxed);
+        self.list.lock().unwrap().retain(|_, e| !prism::is_it(&e.server.url));
         self.news.send_modify(|n| *n += 1);
-        for server in store::settings().servers.iter().filter(|s| open && kyanite::is_it(&s.url)) {
+        for server in store::settings().servers.iter().filter(|s| open && prism::is_it(&s.url)) {
             self.start(&server.id, false);
         }
     }
@@ -226,7 +226,7 @@ impl Hub {
     /// Starts a server, unless it is up or on its way. `again`: even then.
     pub fn start(self: &Arc<Self>, id: &str, again: bool) {
         let Some(server) = store::settings().servers.into_iter().find(|s| s.id == id) else { return };
-        if kyanite::is_it(&server.url) && self.kyanite_shut.load(Relaxed) {
+        if prism::is_it(&server.url) && self.prism_shut.load(Relaxed) {
             return;
         }
         let mut list = self.list.lock().unwrap();

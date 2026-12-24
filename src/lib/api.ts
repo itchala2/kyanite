@@ -166,8 +166,8 @@ export interface Overview {
   home: string;
   /** Goes up whenever something about a tool server changes. */
   tools: number;
-  /** The Kyanite app is open on this PC. */
-  kyanite: boolean;
+  /** Kyanite Prism is open on this PC. */
+  prism: boolean;
   speech: { installed: boolean; folder: string };
   /** Commands models left running. */
   running: { id: string; chat: string; command: string }[];
@@ -241,7 +241,7 @@ export interface Settings {
   work: { mode: Mode; recent: string[]; turns: number; patience: number };
   /** Keeps the speech model loaded for as long as the app is open. */
   speech_keep: boolean;
-  /** Shows the chats in the Kyanite app while that is open. */
+  /** Shows the chats in Kyanite Prism while that is open. Saved under the name that app had before. */
   kyanite: boolean;
 }
 
@@ -326,7 +326,7 @@ export interface Message extends Take {
   images?: string[];
   /** The skills you picked for this message. */
   skills?: Given[];
-  /** What the Kyanite app had to say to the model along with your words. */
+  /** What Kyanite Prism had to say to the model along with your words. Saved under the name that app had before. */
   kyanite?: string;
   /** Every reply given to the same question, when it was asked again. `at` is the one shown. */
   takes?: Take[];
@@ -401,8 +401,8 @@ export const api = {
     if (!answer.ok) throw new Error(said.error ?? "What you said could not be turned into text.");
     return said.text;
   },
-  /** Passes on what happens in a chat to the Kyanite app, if that is open. `context`: what it wants the model to know. */
-  tellKyanite: (event: Record<string, unknown>) => call<{ context: string | null }>("/kyanite", event),
+  /** Passes on what happens in a chat to Kyanite Prism, if that is open. `context`: what it wants the model to know. */
+  tellPrism: (event: Record<string, unknown>) => call<{ context: string | null }>("/prism", event),
   overview: () => call<Overview>("/state"),
   models: () => call<Models>("/models"),
   modelsHere: () => call<Models>("/models/here"),
@@ -465,7 +465,7 @@ export function apart(text: string): { thinking: string; answer: string } {
 /** The words of a message, with the words of its files in front. */
 export function wording(message: Message): string {
   const files = (message.files ?? []).filter((f) => f.kind === "text").map((f) => `<file name="${f.name.replace(/"/g, "'")}">\n${f.data}\n</file>`);
-  const told = message.kyanite && `<from_kyanite>\n${message.kyanite}\n</from_kyanite>`;
+  const told = message.kyanite && `<from_prism>\n${message.kyanite}\n</from_prism>`;
   return [...files, ...(message.skills ?? []).map(skillWords), message.text, told].filter(Boolean).join("\n\n");
 }
 

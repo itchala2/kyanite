@@ -75,7 +75,8 @@ function tidy(args: string): string {
 /** One use of a tool: a line, with what went in and came out behind it. */
 function Used({ call, free, act }: { call: Call; free: boolean; act: Actions }) {
   const { allow } = act;
-  const ours = call.server === "Kyanite Core";
+  // The app went by the second name until 2026-12-24, and older chats have it.
+  const ours = call.server === "Kyanite" || call.server === "Kyanite Core";
   const changes = ours && changesFiles(call.tool);
   const [opened, setOpened] = useState(false);
   const asking = call.state === "asking";
@@ -163,7 +164,7 @@ function Yours({ message, n, last, free, act }: { message: Message; n: number; l
       </div>
       {!editing && message.kyanite && (
         <details className="thought">
-          <summary>Kyanite added a note for the model</summary>
+          <summary>Kyanite Prism added a note for the model</summary>
           <p>{message.kyanite}</p>
         </details>
       )}

@@ -12,9 +12,9 @@ import { SettingsPage, type Tab } from "./components/SettingsPage";
 import { IS_DESKTOP, Titlebar } from "./components/Titlebar";
 import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take } from "./lib/api";
 import { alterCall, asMarkdown, blank, copy, nameFor, presetOf, taken, takesOf, whole } from "./lib/chats";
-import { asOffered, isKyanite, offered, type Offered, ruleFor } from "./lib/tools";
+import { asOffered, isPrism, offered, type Offered, ruleFor } from "./lib/tools";
 import { bringForward, chatWindows, onNews, popOut, POPPED, tellWindows, windowOf } from "./lib/windows";
-import { changesFiles, forKyanite, mustAsk, SKILLS, skillNamed, WORK } from "./lib/work";
+import { changesFiles, forPrism, mustAsk, SKILLS, skillNamed, WORK } from "./lib/work";
 import { Folder } from "./components/Folder";
 import { Presets } from "./components/Presets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -416,7 +416,7 @@ export default function App() {
     const by = { place: model.place, id: model.id, name: model.name };
     put(id, (c) => ({ ...c, updated: Date.now(), messages: [...c.messages, { role: "assistant", text: "", model: by, ...(takes.length ? { takes: [...takes, { text: "" }], at: takes.length } : {}) }] }));
     const report = (event: string, more: Record<string, unknown> = {}) =>
-      (told.current = told.current.then(() => api.tellKyanite({ hook_event_name: event, session_id: id, model: model.name, ...(asked.work ? { cwd: asked.work.folder } : {}), ...(asked.effort === "auto" ? {} : { effort: asked.effort }), ...more })).then((said) => said.context, () => null));
+      (told.current = told.current.then(() => api.tellPrism({ hook_event_name: event, session_id: id, model: model.name, ...(asked.work ? { cwd: asked.work.folder } : {}), ...(asked.effort === "auto" ? {} : { effort: asked.effort }), ...more })).then((said) => said.context, () => null));
     let used = 0;
     const alter = (change: (m: Message) => Message) => put(id, (c) => ({ ...c, messages: c.messages.map((m, n) => (n === c.messages.length - 1 ? change(m) : m)) }));
     // What arrives is gathered and drawn a few times a second: a fast model writes far quicker than a page should redraw.
@@ -438,8 +438,8 @@ export default function App() {
       const states = has.length ? await api.toolsReady(has, 30) : {};
       stop.signal.throwIfAborted();
       setServers((now) => ({ ...now, ...states }));
-      // Kyanite being closed is nothing to mention: its tools are there when it is.
-      const lost = has.filter((t) => states[t]?.stage !== "ready").map((t) => latestSettings.current!.servers.find((s) => s.id === t)!).filter((s) => states[s.id] || !isKyanite(s)).map((s) => s.name);
+      // Prism being closed is nothing to mention: its tools are there when it is.
+      const lost = has.filter((t) => states[t]?.stage !== "ready").map((t) => latestSettings.current!.servers.find((s) => s.id === t)!).filter((s) => states[s.id] || !isPrism(s)).map((s) => s.name);
       if (lost.length) on({ note: `Asked without the tools of ${lost.join(" and ")}, which could not be reached. Settings says why.` });
       if (asked.work) {
         // As the folder is now: its notes and files may have changed since the last message.
@@ -450,7 +450,7 @@ export default function App() {
       const heading = tools.length ? JSON.stringify(asOffered(tools)).length / 3.4 : 0;
       const most = latestSettings.current?.work.turns ?? 60;
       // It only has something to say to a model that can look things up there.
-      const listens = tools.some((t) => isKyanite(t.server) && t.tool.name === "brain_brief");
+      const listens = tools.some((t) => isPrism(t.server) && t.tool.name === "brain_brief");
       const yours = asked.messages.at(-1)!;
       const context = await report("UserPromptSubmit", { prompt: yours.text || `Sent ${(yours.files ?? []).map((f) => f.name).join(", ")}`, ...(listens ? {} : { no_context: true }) });
       stop.signal.throwIfAborted();
@@ -512,7 +512,7 @@ export default function App() {
         setCall({ state: "running" });
         used++;
         const work = latest.current[id].work;
-        const what = (work && forKyanite(it, given, work.folder)) ?? { tool_name: `mcp__${isKyanite(it.server) ? "kyanite" : it.server.name.replace(/[^\w-]+/g, "_")}__${it.tool.name}`, tool_input: given };
+        const what = (work && forPrism(it, given, work.folder)) ?? { tool_name: `mcp__${isPrism(it.server) ? "kyanite" : it.server.name.replace(/[^\w-]+/g, "_")}__${it.tool.name}`, tool_input: given };
         report("PreToolUse", what);
         const said = await (ours && work
           ? api.work({ chat: id, call: callId, folder: work.folder, tool: it.tool.name, args: given, room: roomFor(size) }, stop.signal)
@@ -570,7 +570,7 @@ export default function App() {
     }
   };
   const writingId = useRef("");
-  /** What Kyanite is told goes one after the other, in the order it happened. */
+  /** What Prism is told goes one after the other, in the order it happened. */
   const told = useRef<Promise<string | null>>(Promise.resolve(null));
 
   /** Skills with what they say, as they are now. */
@@ -772,7 +772,7 @@ export default function App() {
             <nav className="sidebar">
               <div className="brand">
                 <Logo />
-                Kyanite Core
+                Kyanite
               </div>
               <button className="button new-chat" onClick={newChat}>
                 + New chat

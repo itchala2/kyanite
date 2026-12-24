@@ -1,4 +1,4 @@
-//! Tells the separate Kyanite app what goes on in the chats here, while it is open on this
+//! Tells the separate app Kyanite Prism what goes on in the chats here, while it is open on this
 //! computer: it shows them as agents and in its feed. Closed, nothing is sent and nothing waits for it.
 //!
 //! It takes the same events Claude Code's hooks send, at an address of its own.
@@ -13,7 +13,7 @@ const LOOK: Duration = Duration::from_secs(4);
 /// A chat with nothing said in it for this long is no longer shown there as open.
 const QUIET: Duration = Duration::from_secs(10 * 60);
 
-/// Whether an address is Kyanite's. The window has the same question in `tools.ts`.
+/// Whether an address is Prism's. The window has the same question in `tools.ts`.
 pub fn is_it(url: &str) -> bool {
     ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
         url.strip_prefix(&format!("http://{host}:{PORT}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -54,21 +54,21 @@ impl Link {
         said.is_some_and(|v| v["name"] == "kyanite")
     }
 
-    /// Keeps an eye on whether Kyanite is open, for as long as this app is.
+    /// Keeps an eye on whether Prism is open, for as long as this app is.
     pub async fn watch(self: Arc<Self>, hub: Arc<Hub>) {
         let mut missed = 0;
         loop {
             if self.answers().await {
                 missed = 0;
                 if !self.near.swap(true, Relaxed) {
-                    hub.kyanite_is(true);
+                    hub.prism_is(true);
                 }
             } else {
                 missed += 1;
                 // Once may only be a busy moment.
                 if !self.near() || missed > 1 {
                     if self.near.swap(false, Relaxed) || missed == 1 {
-                        hub.kyanite_is(false);
+                        hub.prism_is(false);
                     }
                     self.open.lock().unwrap().clear();
                 }
@@ -85,7 +85,7 @@ impl Link {
         self.http.post(Self::at("/v1/hooks/kyanite-core")).timeout(Duration::from_secs(5)).json(event).send().await.ok()?.json().await.ok()
     }
 
-    /// Passes on one event of a chat. Gives back what Kyanite wants the model to know, if anything.
+    /// Passes on one event of a chat. Gives back what Prism wants the model to know, if anything.
     pub async fn tell(&self, mut event: Value) -> Option<String> {
         if !self.near() || !store::settings().kyanite {
             return None;
@@ -126,7 +126,7 @@ mod tests {
     use super::is_it;
 
     #[test]
-    fn kyanite_is_told_from_other_addresses() {
+    fn prism_is_told_from_other_addresses() {
         assert!(is_it("http://127.0.0.1:47600/mcp") && is_it("http://localhost:47600"));
         assert!(!is_it("http://127.0.0.1:476001/mcp") && !is_it("http://127.0.0.1:47811/mcp") && !is_it("https://example.com/127.0.0.1:47600"));
     }

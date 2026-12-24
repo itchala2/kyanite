@@ -1,11 +1,11 @@
 [package]
-name = "kyanite-core"
+name = "kyanite"
 version = "0.1.0"
 description = "Your own models, on your own machine"
 edition = "2021"
 
 [lib]
-name = "kyanite_core_lib"
+name = "kyanite_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

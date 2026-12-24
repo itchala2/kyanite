@@ -1,11 +1,11 @@
 import type { Info, Server, ServerState } from "../lib/api";
-import { isKyanite, ruleFor } from "../lib/tools";
+import { isPrism, ruleFor } from "../lib/tools";
 import { Switch } from "./Fields";
 import { Popover } from "./Popover";
 
 /** How a server stands, in a few words. */
 export function standingOf(server: Server, state: ServerState | undefined): string {
-  if (!state) return isKyanite(server) ? "when Kyanite is open" : "not started";
+  if (!state) return isPrism(server) ? "when Kyanite Prism is open" : "not started";
   if (state.stage === "connecting") return "starting";
   if (state.stage === "failed") return "could not be reached";
   const on = state.tools.filter((tool) => ruleFor(server, tool) !== "off").length;

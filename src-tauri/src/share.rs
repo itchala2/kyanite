@@ -210,14 +210,14 @@ impl Door {
 
 async fn answer(door: Arc<Door>, request: Request) -> Response {
     let share = store::settings().share;
-    let Ok(site) = site(request.headers(), &share) else { return refuse(StatusCode::FORBIDDEN, "This website may not use the models here. It can be allowed in Kyanite Core, under Local model API.") };
+    let Ok(site) = site(request.headers(), &share) else { return refuse(StatusCode::FORBIDDEN, "This website may not use the models here. It can be allowed in Kyanite, under Local model API.") };
     let mut response = if request.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()
     } else if !share.on {
         // Closing does not end lines that are already open.
         refuse(StatusCode::SERVICE_UNAVAILABLE, "The local model API is switched off.")
     } else if !has_key(request.headers(), &share.key) {
-        refuse(StatusCode::UNAUTHORIZED, "The key is missing or wrong. It is in Kyanite Core's settings, under Local model API.")
+        refuse(StatusCode::UNAUTHORIZED, "The key is missing or wrong. It is in Kyanite's settings, under Local model API.")
     } else {
         given(door, request, &share).await
     };
@@ -261,7 +261,7 @@ async fn given(door: Arc<Door>, request: Request, share: &Share) -> Response {
     let wanted = if share.load { meant(&found, &asked).or(loaded.clone()) } else { loaded.clone() };
     let Some(model) = wanted else {
         let names = found.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
-        let why = if share.load { format!("There is no model called \"{asked}\" here. There are: {names}.") } else { "No model is loaded. Load one in Kyanite Core first, or let programs load them under Local model API.".into() };
+        let why = if share.load { format!("There is no model called \"{asked}\" here. There are: {names}.") } else { "No model is loaded. Load one in Kyanite first, or let programs load them under Local model API.".into() };
         return no(&mut note, if share.load { StatusCode::NOT_FOUND } else { StatusCode::SERVICE_UNAVAILABLE }, why);
     };
     note.model = model.name.clone();

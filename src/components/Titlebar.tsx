@@ -6,7 +6,7 @@ import { Logo } from "./Logo";
 export const IS_DESKTOP = "__TAURI_INTERNALS__" in window;
 
 /** Kyanite's own title bar: the window has no system one. */
-export function Titlebar({ title = "Kyanite Core" }: { title?: string }) {
+export function Titlebar({ title = "Kyanite" }: { title?: string }) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {

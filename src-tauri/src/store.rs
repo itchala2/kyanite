@@ -1,4 +1,4 @@
-//! Everything Kyanite Core keeps, as plain files anyone can open: `~/.kyanite-core/settings.json`
+//! Everything Kyanite keeps, as plain files anyone can open: `~/.kyanite-core/settings.json`
 //! and one JSON file per chat in `~/.kyanite-core/chats`.
 
 use serde::{Deserialize, Serialize};
@@ -159,7 +159,7 @@ pub struct Settings {
     pub work: Work,
     /// Keeps the speech model loaded for as long as the app is open.
     pub speech_keep: bool,
-    /// Shows the chats in the Kyanite app while that is open.
+    /// Shows the chats in Kyanite Prism while that is open. Saved under the name that app had before.
     pub kyanite: bool,
 }
 

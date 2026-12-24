@@ -1835,7 +1835,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kyanite-core"
+name = "kyanite"
 version = "0.1.0"
 dependencies = [
  "axum",

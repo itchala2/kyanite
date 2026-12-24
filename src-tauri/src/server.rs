@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{engine::{self, Engine, Info, Stage}, kyanite::Link, models::{self, Model}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, usage, work::{self, Bench}};
+use crate::{engine::{self, Engine, Info, Stage}, prism::Link, models::{self, Model}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -27,7 +27,7 @@ pub struct State {
     pub ear: Arc<Ear>,
     http: reqwest::Client,
     pub tools: Arc<Hub>,
-    pub kyanite: Arc<Link>,
+    pub prism: Arc<Link>,
     pub door: Arc<Door>,
     pub bench: Arc<Bench>,
     /// What a model was last sent, by chat, to be looked at.
@@ -39,7 +39,7 @@ impl State {
         // No proxy: what is said here goes to the address chosen and nowhere in between.
         let http = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).build().unwrap();
         let engine = Arc::new(Engine::new());
-        State { door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), kyanite: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
+        State { door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
     }
 }
 
@@ -68,7 +68,7 @@ async fn ours(request: Request, next: Next) -> Response {
     if known {
         next.run(request).await
     } else {
-        Problem(StatusCode::FORBIDDEN, "Only Kyanite Core's own window may use this.".into()).into_response()
+        Problem(StatusCode::FORBIDDEN, "Only Kyanite's own window may use this.".into()).into_response()
     }
 }
 
@@ -107,7 +107,7 @@ pub async fn serve(state: State) {
         .route("/api/tools/ready", post(tools_ready))
         .route("/api/tools/restart", post(restart_tools))
         .route("/api/tools/call", post(call_tool))
-        .route("/api/kyanite", post(|s: Ctx, Json(event): Json<Value>| async move { Json(json!({ "context": s.kyanite.tell(event).await })) }))
+        .route("/api/prism", post(|s: Ctx, Json(event): Json<Value>| async move { Json(json!({ "context": s.prism.tell(event).await })) }))
         .route("/api/speech/begin", post(|s: Ctx| async move { s.ear.begin().map(|n| Json(json!({ "recording": n }))).map_err(wrong) }))
         .route("/api/speech/{recording}", post(hear))
         .route("/api/export", post(export))
@@ -127,11 +127,11 @@ pub async fn serve(state: State) {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    eprintln!("Kyanite Core: port {PORT} is taken, perhaps by another copy of the app");
+    eprintln!("Kyanite: port {PORT} is taken, perhaps by another copy of the app");
 }
 
 async fn overview(s: Ctx) -> Json<Value> {
-    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "kyanite": s.kyanite.near(), "running": s.bench.list(), "speech": { "installed": speech::installed(), "folder": speech::folder() } }))
+    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": { "installed": speech::installed(), "folder": speech::folder() } }))
 }
 
 fn address(place: &Place, path: &str) -> String {
@@ -211,7 +211,7 @@ async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
     s.door.sync();
     s.ear.warm();
     if !settings.kyanite {
-        s.kyanite.all_ended().await;
+        s.prism.all_ended().await;
     }
     Ok(Json(json!(settings)))
 }
@@ -545,7 +545,7 @@ async fn remove_chat(s: Ctx, Path(id): Path<String>) -> Answer {
     store::remove_chat(&id).map_err(wrong)?;
     s.bench.forget(&id);
     s.sent.lock().unwrap().remove(&id);
-    s.kyanite.ended(&id).await;
+    s.prism.ended(&id).await;
     Ok(Json(json!({})))
 }
 

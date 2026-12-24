@@ -16,8 +16,8 @@ export type Rule = "allow" | "ask" | "off";
 /** What was chosen for a tool. Until then, one that says it only reads may be used, and any other asks first. */
 export const ruleFor = (server: Server, tool: Tool): Rule => (server.rules[tool.name] as Rule) ?? (tool.reads ? "allow" : "ask");
 
-/** The separate Kyanite app's own tools, which come and go with it. Kept in step with `is_it` in kyanite.rs. */
-export const isKyanite = (server: Server) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):47600(\/|$)/.test(server.url);
+/** The separate app Kyanite Prism's own tools, which come and go with it. Kept in step with `is_it` in prism.rs. */
+export const isPrism = (server: Server) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):47600(\/|$)/.test(server.url);
 
 /** The tools a chat has on. `skills`: those a model may turn to by itself. */
 export function offered(chat: Chat, servers: Server[], states: Record<string, ServerState>, skills: Skill[]): Offered[] {
@@ -69,7 +69,7 @@ const strings = (of: unknown): Record<string, string> => (of && typeof of === "o
 /** A name out of a command or an address, when none was given. */
 function called(server: Server): string {
   const { command, args, url } = server;
-  if (isKyanite(server)) return "Kyanite";
+  if (isPrism(server)) return "Kyanite Prism";
   if (url) return new URL(url).hostname.replace(/^(www|mcp|api)\./, "");
   const main = args.find((a) => !a.startsWith("-")) ?? command;
   const last = main.replace(/@[\d.^~a-z-]*$/i, (tag, at) => (at > 0 ? "" : tag)).split(/[\\/]/).filter(Boolean).pop() ?? command;

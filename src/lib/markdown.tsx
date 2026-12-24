@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useState } from "react";
 
 /**
- * A small Markdown renderer for replies, from Kyanite's. It builds React elements and never
+ * A small Markdown renderer for replies, from Prism's. It builds React elements and never
  * injects HTML, so nothing a model writes can run here. Pictures in Markdown are not fetched.
  */
 

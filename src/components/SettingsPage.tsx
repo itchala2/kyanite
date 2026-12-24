@@ -14,7 +14,7 @@ import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
 import { ToolSettings } from "./ToolSettings";
 
-export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "kyanite" | "models" | "defaults" | "places" | "api" | "about" | "storage";
+export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "models" | "defaults" | "places" | "api" | "about" | "storage";
 /** The words beside each name are what searching finds it by. */
 const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }[] = [
   {
@@ -39,7 +39,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
       { id: "tools", name: "Tools", words: "mcp server plugin connector web search allow ask permission command key" },
       { id: "skills", name: "Skills", words: "skill.md instructions claude codex chatgpt gemini slash import copy" },
       { id: "work", name: "Working in folders", words: "agent agentic files folder project code edit run command terminal undo permission ask turns" },
-      { id: "kyanite", name: "Kyanite", words: "feed agents show connect" },
+      { id: "prism", name: "Kyanite Prism", words: "feed agents show connect" },
     ],
   },
   {
@@ -116,7 +116,7 @@ export function SettingsPage({
     tools: () => <ToolSettings settings={settings!} states={servers} change={change} />,
     skills: () => <SkillSettings settings={settings!} shelves={shelves} change={change} onChanged={onSkills} onProblem={setProblem} />,
     work: () => <Working settings={settings!} change={change} />,
-    kyanite: () => <Kyanite settings={settings!} open={!!overview?.kyanite} change={change} />,
+    prism: () => <Prism settings={settings!} open={!!overview?.prism} change={change} />,
     api: () => <ShareSettings settings={settings!} change={change} onProblem={setProblem} />,
     storage: () => <StorageSettings home={overview?.home ?? ""} act={act} onLines={onLines} onProblem={setProblem} />,
     places: () => <Places settings={settings!} change={change} />,
@@ -293,11 +293,11 @@ function Working({ settings, change }: { settings: Settings; change: Change }) {
   );
 }
 
-function Kyanite({ settings, open, change }: { settings: Settings; open: boolean; change: Change }) {
+function Prism({ settings, open, change }: { settings: Settings; open: boolean; change: Change }) {
   return (
     <div className="card">
-      <Row title="Show my chats in Kyanite" about={`While the Kyanite app is open on this PC, it sees what you ask, which tools are used and the answers. Not the reasoning. It is ${open ? "open" : "not open"} now.`}>
-        <Switch label="Show my chats in Kyanite" on={settings.kyanite} onChange={(on) => change({ kyanite: on })} />
+      <Row title="Show my chats in Kyanite Prism" about={`While Kyanite Prism is open on this PC, it sees what you ask, which tools are used and the answers. Not the reasoning. It is ${open ? "open" : "not open"} now.`}>
+        <Switch label="Show my chats in Kyanite Prism" on={settings.kyanite} onChange={(on) => change({ kyanite: on })} />
       </Row>
     </div>
   );
