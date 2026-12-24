@@ -1,0 +1,133 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CodeLogo, logoSize } from "../lib/codeLogo";
+import { calm, pref } from "../lib/prefs";
+import { dress, reveal } from "../lib/window";
+
+// How the app opens: a cursor on the bare desktop, the logo growing out of it in code,
+// a pulse of light for as long as the app needs, then the background and the app from the
+// middle out, while the logo moves to its usual place behind the chat.
+
+const CURSOR_MS = 240;
+const GROW_MS = 950;
+/** How far `Growing.out` has to go for the furthest character to have settled. */
+const GROWN = 1.5;
+/** One ring of light, middle to tips, and the rest before the next. */
+const RING_MS = 1500;
+const RING_OUT_MS = 800;
+/** From the first ring to when the app may open, so that a quick start still has its pulse. */
+const PULSE_MS = 380;
+/** Everything about opening, in styles.css too. */
+const OPEN_MS = 1150;
+const COVERED_MS = 560;
+/** When to say what is being waited for. */
+const SLOW_MS = 10_000;
+
+/** Whether the app opens with it. */
+export const opensGrandly = () => pref("startup") === "on" && !calm();
+
+export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waitingFor: string; onDone: () => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const isReady = useRef(ready);
+  isReady.current = ready;
+  const done = useRef(onDone);
+  done.current = onDone;
+  const [slow, setSlow] = useState(false);
+
+  // The app is there from the start, only not seen: the classes hold it back.
+  useLayoutEffect(() => {
+    const root = document.documentElement.classList;
+    root.add("is-starting");
+    return () => root.remove("is-starting", "is-opening", "is-hurried");
+  }, []);
+
+  useEffect(() => {
+    const el = canvas.current!;
+    const main = document.querySelector<HTMLElement>(".main")!;
+    const logo = new CodeLogo(el);
+    const fit = () => logo.layout(logoSize(main));
+    const ctx = el.getContext("2d")!;
+    const timers: number[] = [];
+    let frame = 0;
+    let began = 0;
+    let last = 0;
+    let opening = false;
+    fit();
+    ctx.clearRect(0, 0, el.width, el.height);
+    window.addEventListener("resize", fit);
+
+    const open = (hurried: boolean) => {
+      if (opening) return;
+      opening = true;
+      const pace = hurried ? 0.4 : 1;
+      const root = document.documentElement;
+      root.classList.toggle("is-hurried", hurried);
+      root.classList.add("is-opening");
+      // Over to where the logo sits behind the chat, dimming to how it looks there, then handing over to it.
+      const from = el.getBoundingClientRect();
+      const to = main.getBoundingClientRect();
+      const move = `translate(${to.x + to.width / 2 - from.x - from.width / 2}px, ${to.y + to.height / 2 - from.y - from.height / 2}px)`;
+      const behind = pref("backdrop") === "off" ? "0" : getComputedStyle(root).getPropertyValue("--behind");
+      el.animate(
+        [
+          { transform: "none", opacity: 1, easing: "cubic-bezier(0.45, 0, 0.2, 1)" },
+          { transform: move, opacity: behind, offset: 0.76 },
+          { transform: move, opacity: 0 },
+        ],
+        { duration: OPEN_MS * pace, fill: "forwards" },
+      );
+      // The frosted glass is a plain rectangle, so it is switched on once the background covers it.
+      timers.push(window.setTimeout(dress, COVERED_MS * pace), window.setTimeout(() => done.current(), OPEN_MS * pace));
+    };
+
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick);
+      if (now - last < 30) return;
+      last = now;
+      began ||= now;
+      const t = now - began;
+      const lit = t - CURSOR_MS - GROW_MS;
+      if (t < CURSOR_MS) {
+        const box = el.clientWidth;
+        ctx.clearRect(0, 0, box, box);
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--kyanite-pale");
+        ctx.fillRect(box / 2 - 4, box / 2 - 8, 8, 16);
+      } else {
+        const p = Math.min(1, (t - CURSOR_MS) / GROW_MS);
+        logo.draw(now, { out: GROWN * (1 - (1 - p) ** 1.7), ring: lit < 0 ? null : (lit % RING_MS) / RING_OUT_MS });
+      }
+      if (lit > PULSE_MS && isReady.current) open(false);
+      if (t > SLOW_MS && !opening) setSlow(true);
+    };
+    let gone = false;
+    reveal().then(() => {
+      if (!gone) frame = requestAnimationFrame(tick);
+    });
+    const skip = () => open(true);
+    window.addEventListener("keydown", skip);
+    window.addEventListener("pointerdown", skip);
+    return () => {
+      gone = true;
+      cancelAnimationFrame(frame);
+      timers.forEach(clearTimeout);
+      window.removeEventListener("resize", fit);
+      window.removeEventListener("keydown", skip);
+      window.removeEventListener("pointerdown", skip);
+    };
+  }, []);
+
+  return (
+    <>
+      <div className="startup-veil" />
+      <div className="startup">
+        <canvas ref={canvas} aria-hidden="true" />
+        {slow && (
+          <p role="status">
+            {waitingFor}
+            <br />
+            Click to open the window anyway.
+          </p>
+        )}
+      </div>
+    </>
+  );
+}

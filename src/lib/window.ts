@@ -1,0 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+const IS_DESKTOP = "__TAURI_INTERNALS__" in window;
+
+// The window is made hidden and bare (tauri.conf.json), so that it can open from nothing.
+// If the page never gets this far, lib.rs shows it after a while.
+
+/** Shows the window, still without its glass and shadow. */
+export const reveal = () => (IS_DESKTOP ? getCurrentWindow().show().catch(() => {}) : Promise.resolve());
+
+/** Gives the window its frosted glass and its shadow. */
+export const dress = () => (IS_DESKTOP ? invoke("dress").catch(() => {}) : Promise.resolve());

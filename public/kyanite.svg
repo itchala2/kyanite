@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Kyanite</title>
+  <g transform="translate(32 58)">
+    <g transform="rotate(-54)">
+      <polygon points="-4.5,0 -4.5,-22.96 0.9,-28 4.5,-24.64 4.5,1.68 0.9,1.01" fill="#0b111c" stroke="#0b111c" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="-4.5,0 -4.5,-22.96 0.9,-20.72 0.9,1.01" fill="#1b4391"/>
+      <polygon points="0.9,1.01 0.9,-20.72 4.5,-24.64 4.5,1.68" fill="#2f6fd6"/>
+      <polygon points="-4.5,-22.96 0.9,-28 4.5,-24.64 0.9,-20.72" fill="#6ea8ff"/>
+    </g>
+    <g transform="rotate(54)">
+      <polygon points="-4.5,0 -4.5,-22.96 0.9,-28 4.5,-24.64 4.5,1.68 0.9,1.01" fill="#0b111c" stroke="#0b111c" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="-4.5,0 -4.5,-22.96 0.9,-20.72 0.9,1.01" fill="#1b4391"/>
+      <polygon points="0.9,1.01 0.9,-20.72 4.5,-24.64 4.5,1.68" fill="#2f6fd6"/>
+      <polygon points="-4.5,-22.96 0.9,-28 4.5,-24.64 0.9,-20.72" fill="#6ea8ff"/>
+    </g>
+    <g transform="rotate(-27)">
+      <polygon points="-4.75,0 -4.75,-34.44 0.95,-42 4.75,-36.96 4.75,2.52 0.95,1.51" fill="#0b111c" stroke="#0b111c" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="-4.75,0 -4.75,-34.44 0.95,-31.08 0.95,1.51" fill="#2f6fd6"/>
+      <polygon points="0.95,1.51 0.95,-31.08 4.75,-36.96 4.75,2.52" fill="#5b9af5"/>
+      <polygon points="-4.75,-34.44 0.95,-42 4.75,-36.96 0.95,-31.08" fill="#a9c9ff"/>
+    </g>
+    <g transform="rotate(27)">
+      <polygon points="-4.75,0 -4.75,-34.44 0.95,-42 4.75,-36.96 4.75,2.52 0.95,1.51" fill="#0b111c" stroke="#0b111c" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="-4.75,0 -4.75,-34.44 0.95,-31.08 0.95,1.51" fill="#2f6fd6"/>
+      <polygon points="0.95,1.51 0.95,-31.08 4.75,-36.96 4.75,2.52" fill="#5b9af5"/>
+      <polygon points="-4.75,-34.44 0.95,-42 4.75,-36.96 0.95,-31.08" fill="#a9c9ff"/>
+    </g>
+    <g>
+      <polygon points="-5.25,0 -5.25,-43.46 1.05,-53 5.25,-46.64 5.25,3.18 1.05,1.91" fill="#0b111c" stroke="#0b111c" stroke-width="2" stroke-linejoin="round"/>
+      <polygon points="-5.25,0 -5.25,-43.46 1.05,-39.22 1.05,1.91" fill="#6ea8ff"/>
+      <polygon points="1.05,1.91 1.05,-39.22 5.25,-46.64 5.25,3.18" fill="#b9d4ff"/>
+      <polygon points="-5.25,-43.46 1.05,-53 5.25,-46.64 1.05,-39.22" fill="#eef4ff"/>
+    </g>
+  </g>
+</svg>

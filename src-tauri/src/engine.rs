@@ -1,0 +1,341 @@
+//! Runs llama.cpp's `llama-server` for one model at a time, on a port and with a key only this app knows.
+
+use crate::{models::Model, store::{self, Settings}};
+use serde::Serialize;
+use serde_json::Value;
+use std::{collections::VecDeque, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+use tokio::{io::{AsyncBufReadExt, AsyncRead, BufReader}, process::Command, sync::{oneshot, watch}};
+
+/// What the engine says about the model it has loaded.
+#[derive(Clone, Default, Serialize, PartialEq, Debug)]
+pub struct Info {
+    /// How many tokens it remembers, as it was really started.
+    pub context: u64,
+    pub sees: bool,
+    pub hears: bool,
+    /// Whether it can think before it answers.
+    pub thinks: bool,
+    /// Whether it was made to use tools. Without it the engine makes do, less reliably.
+    pub tools: bool,
+    /// The levels of effort it was itself made with, lowest first. Often none.
+    pub efforts: Vec<String>,
+}
+
+fn about(props: &Value) -> Info {
+    let template = props["chat_template"].as_str().unwrap_or_default();
+    let efforts: Vec<String> = props["chat_template_caps"]["reasoning_effort_levels"]
+        .as_array()
+        .map(|levels| levels.iter().filter_map(|l| l.as_str()).filter(|l| !["none", "off"].contains(l)).map(String::from).collect())
+        .unwrap_or_default();
+    Info {
+        context: props["default_generation_settings"]["n_ctx"].as_u64().unwrap_or(0),
+        sees: props["modalities"]["vision"] == true,
+        hears: props["modalities"]["audio"] == true,
+        // The engine does not say it outright; a model that thinks has it in how its chats are written down.
+        thinks: !efforts.is_empty() || ["enable_thinking", "<think", "reasoning_content", "thinking"].iter().any(|mark| template.contains(mark)),
+        tools: props["chat_template_caps"]["supports_tools"] == true || props["chat_template_caps"]["supports_tool_calls"] == true,
+        efforts,
+    }
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct Status {
+    pub stage: Stage,
+    /// The model it is about, by id.
+    pub model: Option<String>,
+    pub problem: Option<String>,
+    pub info: Option<Info>,
+    #[serde(skip)]
+    pub port: u16,
+    #[serde(skip)]
+    pub key: String,
+    /// How it was started, to tell when a setting has changed since.
+    #[serde(skip)]
+    how: Vec<String>,
+    /// Counts starts, so news from an engine since replaced is ignored.
+    #[serde(skip)]
+    run: u64,
+}
+
+pub struct Engine {
+    status: watch::Sender<Status>,
+    /// Dropped or sent to, it ends the running engine.
+    halt: Mutex<Option<oneshot::Sender<()>>>,
+    log: Arc<Mutex<VecDeque<String>>>,
+    #[cfg(windows)]
+    job: Option<win32job::Job>,
+}
+
+/// The newest engine in `~/.kyanite-core/engine`, or the one chosen in Settings.
+pub fn find() -> Option<PathBuf> {
+    let chosen = store::settings().engine_path;
+    if !chosen.is_empty() {
+        return Some(PathBuf::from(chosen)).filter(|path| path.is_file());
+    }
+    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(store::root().join("engine")).ok()?.flatten().map(|dir| dir.path().join(name)).filter(|path| path.is_file()).collect();
+    let build = |path: &PathBuf| path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_string_lossy().trim_start_matches('b').parse::<u64>().ok()).unwrap_or(0);
+    found.sort_by_key(build);
+    found.pop()
+}
+
+/// What went wrong, in words, from the engine's own last lines.
+fn explain(log: &VecDeque<String>) -> String {
+    let all = log.iter().map(|line| line.to_lowercase()).collect::<Vec<_>>().join("\n");
+    let has = |words: &[&str]| words.iter().any(|word| all.contains(word));
+    if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
+        "This model is a newer kind than the engine knows. A newer llama.cpp should run it.".into()
+    } else if has(&["out of memory", "failed to allocate", "unable to allocate", "bad allocation", "erroroutofdevicememory"]) {
+        "There is not enough memory for this model. Try a smaller context for it in Settings, or a smaller version of the model.".into()
+    } else if has(&["invalid magic", "failed to read magic", "corrupted", "not within the file bounds"]) {
+        "This model file is damaged or incomplete. Downloading it again should fix it.".into()
+    } else if has(&["error: invalid argument", "error while handling argument"]) {
+        "The engine did not accept the extra options set for this model in Settings.".into()
+    } else {
+        let last = log.iter().rev().find(|line| line.to_lowercase().contains("error")).or(log.back());
+        format!("The engine stopped. {}", last.map(|line| format!("Its last word was: {line}")).unwrap_or_default())
+    }
+}
+
+/// Splits extra options as typed, keeping what is in double quotes together. Backslashes are left alone: they are in every Windows path.
+fn words(text: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted, mut any) = (vec![], String::new(), false, false);
+    for c in text.chars() {
+        match c {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(word);
+    }
+    out
+}
+
+/// Everything but the port, which is a new one each time.
+fn arguments(model: &Model, settings: &Settings) -> Vec<String> {
+    let tuning = settings.tuning.get(&model.id).cloned().unwrap_or_default();
+    let mut args: Vec<String> = ["--model", &model.id, "--host", "127.0.0.1"].map(String::from).into();
+    args.extend(["--ctx-size".into(), tuning.context.unwrap_or(settings.context).to_string()]);
+    if tuning.small_memory {
+        args.extend(["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"].map(String::from));
+    }
+    if settings.sleep_minutes > 0 {
+        args.extend(["--sleep-idle-seconds".into(), (settings.sleep_minutes * 60).to_string()]);
+    }
+    // One chat at a time gets the whole context. Offline: the engine itself never reaches for the internet.
+    args.extend(["--parallel", "1", "--offline", "--no-ui", "--cors-origins", "localhost"].map(String::from));
+    if let Some(eyes) = &model.eyes {
+        args.extend(["--mmproj".into(), eyes.to_string_lossy().into_owned()]);
+    }
+    // Left out, the engine measures the graphics card and puts on it what fits.
+    if let Some(layers) = tuning.gpu_layers {
+        args.extend(["--n-gpu-layers".into(), layers.to_string()]);
+    }
+    args.extend(words(&tuning.extra));
+    args
+}
+
+fn secret() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    (0..4).map(|n| format!("{:016x}", RandomState::new().hash_one(n))).collect()
+}
+
+pub async fn keep(log: Arc<Mutex<VecDeque<String>>>, from: impl AsyncRead + Unpin) {
+    let mut lines = BufReader::new(from).split(b'\n');
+    while let Ok(Some(line)) = lines.next_segment().await {
+        let mut log = log.lock().unwrap();
+        if log.len() >= 200 {
+            log.pop_front();
+        }
+        log.push_back(String::from_utf8_lossy(&line).trim_end().to_owned());
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, port: 0, key: String::new(), how: vec![], run: 0 };
+        Engine {
+            status: watch::channel(idle).0,
+            halt: Mutex::new(None),
+            log: Arc::default(),
+            // Windows ends everything in this job when the app is gone, however it went, so no model is left holding the graphics card.
+            #[cfg(windows)]
+            job: {
+                let mut limits = win32job::ExtendedLimitInfo::new();
+                limits.limit_kill_on_job_close();
+                win32job::Job::create_with_limit_info(&limits).ok()
+            },
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
+    }
+
+    pub fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn stop(&self) {
+        let halt = self.halt.lock().unwrap().take();
+        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, run: s.run + 1, ..s.clone() });
+        drop(halt);
+    }
+
+    /// Starts `model`, unless it is already up (or on its way) with the same settings.
+    pub fn start(self: &Arc<Self>, model: &Model) {
+        let how = arguments(model, &store::settings());
+        // Held throughout, so two starts at once cannot both launch.
+        let mut halt = self.halt.lock().unwrap();
+        let now = self.status();
+        if now.model.as_ref() == Some(&model.id) && now.how == how && matches!(now.stage, Stage::Loading | Stage::Ready) {
+            return;
+        }
+        let (stop, stopped) = oneshot::channel();
+        let before = halt.replace(stop);
+        let run = now.run + 1;
+        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, port: 0, key: secret(), how, run };
+        self.status.send_replace(next.clone());
+        drop(before);
+        let engine = self.clone();
+        tokio::spawn(async move {
+            if let Err(problem) = engine.clone().live(next, stopped).await {
+                engine.change(run, |s| (s.stage, s.problem) = (Stage::Failed, Some(problem)));
+            }
+        });
+    }
+
+    fn change(&self, run: u64, with: impl FnOnce(&mut Status)) {
+        self.status.send_if_modified(|s| s.run == run && { with(s); true });
+    }
+
+    /// One engine's whole life. An error is why it ended when nobody asked it to.
+    async fn live(self: Arc<Self>, mine: Status, mut stopped: oneshot::Receiver<()>) -> Result<(), String> {
+        let exe = find().ok_or("The llama.cpp engine is not installed, or not where Settings says it is.")?;
+        // The model before this one needs a moment to give its memory back.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+        self.change(mine.run, |s| s.port = port);
+        self.log.lock().unwrap().clear();
+
+        let mut command = Command::new(&exe);
+        command.args(&mine.how).args(["--port", &port.to_string()]).env("LLAMA_API_KEY", &mine.key);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // no console window
+        if stopped.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Ok(());
+        }
+        let mut child = command.spawn().map_err(|e| format!("The engine could not be started: {e}"))?;
+        #[cfg(windows)]
+        if let (Some(job), Some(handle)) = (&self.job, child.raw_handle()) {
+            let _ = job.assign_process(handle as isize);
+        }
+        let out = tokio::spawn(keep(self.log.clone(), child.stdout.take().unwrap()));
+        let err = tokio::spawn(keep(self.log.clone(), child.stderr.take().unwrap()));
+
+        let up = async {
+            let http = reqwest::Client::new();
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let answer = http.get(format!("http://127.0.0.1:{port}/health")).timeout(Duration::from_secs(2)).send().await;
+                if answer.is_ok_and(|r| r.status().is_success()) {
+                    let props = http.get(format!("http://127.0.0.1:{port}/props")).bearer_auth(&mine.key).timeout(Duration::from_secs(5)).send().await;
+                    let info = match props {
+                        Ok(said) => said.json::<Value>().await.map(|props| about(&props)).ok(),
+                        Err(_) => None,
+                    };
+                    break self.change(mine.run, |s| (s.stage, s.info) = (Stage::Ready, info));
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            _ = &mut stopped => {
+                let _ = child.kill().await;
+                Ok(())
+            }
+            _ = child.wait() => {
+                // Its last lines may still be on their way.
+                let _ = tokio::time::timeout(Duration::from_secs(1), async { let _ = tokio::join!(out, err); }).await;
+                Err(explain(&self.log.lock().unwrap()))
+            }
+            _ = up => Ok(()),
+        }
+    }
+
+    /// Starts `model` if need be and waits until it can answer.
+    pub async fn ready(self: &Arc<Self>, model: &Model) -> Result<Status, String> {
+        self.start(model);
+        let mut news = self.status.subscribe();
+        loop {
+            let now = news.borrow_and_update().clone();
+            if now.model.as_ref() != Some(&model.id) {
+                return Err("The model was stopped before it had loaded.".into());
+            }
+            match now.stage {
+                Stage::Ready => return Ok(now),
+                Stage::Failed => return Err(now.problem.unwrap_or_default()),
+                _ => {}
+            }
+            news.changed().await.map_err(|e| e.to_string())?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_options_split_like_a_command_line() {
+        assert_eq!(words(r#" --a 1  --file "C:\My Models\x.gguf" "" "#), ["--a", "1", "--file", r"C:\My Models\x.gguf", ""]);
+        assert!(words("  ").is_empty());
+    }
+
+    #[test]
+    fn known_problems_are_told_in_words() {
+        let log = |line: &str| VecDeque::from([line.to_owned()]);
+        assert!(explain(&log("ggml_cuda: CUDA out of memory")).contains("not enough memory"));
+        assert!(explain(&log("error: unknown model architecture: 'x'")).contains("newer"));
+        assert!(explain(&log("error: something else")).contains("something else"));
+    }
+
+    #[test]
+    fn what_is_not_chosen_is_left_to_the_engine() {
+        let model = Model { id: "m.gguf".into(), name: "m".into(), size: 1, eyes: None };
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        let plain = arguments(&model, &settings);
+        assert!(!plain.iter().any(|a| a == "--n-gpu-layers" || a == "--mmproj"));
+        assert!(plain.windows(2).any(|w| w == ["--ctx-size", "16384"]));
+        settings.tuning.insert(model.id.clone(), crate::store::Tuning { gpu_layers: Some(7), context: Some(2048), ..Default::default() });
+        let tuned = arguments(&model, &settings);
+        assert!(tuned.windows(2).any(|w| w == ["--n-gpu-layers", "7"]) && tuned.windows(2).any(|w| w == ["--ctx-size", "2048"]));
+    }
+
+    #[test]
+    fn a_model_is_known_by_what_the_engine_says() {
+        let info = about(&serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 }, "modalities": { "vision": true }, "chat_template": "{{ x }}", "chat_template_caps": { "reasoning_effort_levels": ["none", "low", "high"] } }));
+        assert_eq!(info, Info { context: 4096, sees: true, hears: false, thinks: true, tools: false, efforts: vec!["low".into(), "high".into()] });
+        assert!(!about(&serde_json::json!({ "chat_template": "{{ x }}" })).thinks);
+    }
+}
