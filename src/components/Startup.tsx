@@ -22,8 +22,11 @@ const COVERED_MS = 560;
 /** When to say what is being waited for. */
 const SLOW_MS = 10_000;
 
+/** Set once the window has opened: a page that is loaded again is in a window already there. */
+const OPENED = "kyanite.opened";
+
 /** Whether the app opens with it. */
-export const opensGrandly = () => pref("startup") === "on" && !calm();
+export const opensGrandly = () => pref("startup") === "on" && !calm() && !sessionStorage.getItem(OPENED);
 
 export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waitingFor: string; onDone: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -76,7 +79,10 @@ export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waiting
         { duration: OPEN_MS * pace, fill: "forwards" },
       );
       // The frosted glass is a plain rectangle, so it is switched on once the background covers it.
-      timers.push(window.setTimeout(dress, COVERED_MS * pace), window.setTimeout(() => done.current(), OPEN_MS * pace));
+      timers.push(window.setTimeout(dress, COVERED_MS * pace), window.setTimeout(() => {
+        sessionStorage.setItem(OPENED, "1");
+        done.current();
+      }, OPEN_MS * pace));
     };
 
     const tick = (now: number) => {

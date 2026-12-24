@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{engine::{self, Engine, Info, Stage}, kyanite::Link, models::{self, Model}, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub};
+use crate::{engine::{self, Engine, Info, Stage}, kyanite::Link, models::{self, Model}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -11,7 +11,8 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use futures_util::StreamExt;
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 use tower_http::cors::CorsLayer;
 
 pub const PORT: u16 = 47700;
@@ -27,13 +28,18 @@ pub struct State {
     http: reqwest::Client,
     pub tools: Arc<Hub>,
     pub kyanite: Arc<Link>,
+    pub door: Arc<Door>,
+    pub bench: Arc<Bench>,
+    /// What a model was last sent, by chat, to be looked at.
+    sent: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl State {
     pub fn new() -> Self {
         // No proxy: what is said here goes to the address chosen and nowhere in between.
         let http = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).build().unwrap();
-        State { engine: Arc::new(Engine::new()), ear: Arc::new(Ear::new()), kyanite: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
+        let engine = Arc::new(Engine::new());
+        State { door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), kyanite: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
     }
 }
 
@@ -67,6 +73,7 @@ async fn ours(request: Request, next: Next) -> Response {
 }
 
 pub async fn serve(state: State) {
+    state.door.sync();
     let cors = CorsLayer::new()
         .allow_origin(WINDOWS.map(HeaderValue::from_static))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
@@ -75,10 +82,22 @@ pub async fn serve(state: State) {
     let app = Router::new()
         .route("/api/state", get(overview))
         .route("/api/models", get(all_models))
-        .route("/api/models/here", get(|| async { Json(json!({ "models": local_models(&store::settings()), "offline": [] })) }))
+        .route("/api/models/here", get(|| async { Json(local_models(&store::settings())) }))
         .route("/api/log", get(|s: Ctx| async move { Json(json!(s.engine.log())) }))
         .route("/api/settings", get(|| async { Json(json!(store::settings())) }).post(change_settings))
         .route("/api/pick", post(pick))
+        .route("/api/loaded", get(|s: Ctx| async move { Json(usage::look(s.engine.status().pid, engine::find().as_deref()).await) }))
+        .route("/api/skills", get(|| async { aside(|| Ok(json!(skills::shelves()))).await }))
+        .route("/api/skills/{what}", post(skill))
+        .route("/api/work/call", post(work_call))
+        .route("/api/work/running", get(|s: Ctx| async move { Json(s.bench.list()) }))
+        .route("/api/work/{what}", post(work_other))
+        .route("/api/share", get(|s: Ctx| async move { Json(s.door.stands()) }))
+        .route("/api/share/clear", post(|s: Ctx| async move { s.door.clear(); Json(json!({})) }))
+        .route("/api/share/key", post(|| async { Json(json!({ "key": format!("kc-{}", &engine::secret()[..40]) })) }))
+        .route("/api/sent/{chat}", get(sent))
+        .route("/api/storage", get(storage))
+        .route("/api/storage/clear-undo", post(clear_undo))
         .route("/api/load", post(load))
         .route("/api/unload", post(|s: Ctx| async move { s.engine.stop(); Json(json!({})) }))
         .route("/api/chat", post(chat))
@@ -92,6 +111,7 @@ pub async fn serve(state: State) {
         .route("/api/speech/begin", post(|s: Ctx| async move { s.ear.begin().map(|n| Json(json!({ "recording": n }))).map_err(wrong) }))
         .route("/api/speech/{recording}", post(hear))
         .route("/api/export", post(export))
+        .route("/api/export-many", post(export_many))
         .route("/api/open-folder", post(open_folder))
         .route("/api/chats", get(|Query(ask): Query<HashMap<String, String>>| async move { Json(json!(store::chats(ask.get("find").map_or("", |f| f)))) }))
         .route("/api/chats/{id}", get(read_chat).put(write_chat).delete(remove_chat))
@@ -111,7 +131,7 @@ pub async fn serve(state: State) {
 }
 
 async fn overview(s: Ctx) -> Json<Value> {
-    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "kyanite": s.kyanite.near(), "speech": { "installed": speech::installed(), "folder": speech::folder() } }))
+    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "kyanite": s.kyanite.near(), "running": s.bench.list(), "speech": { "installed": speech::installed(), "folder": speech::folder() } }))
 }
 
 fn address(place: &Place, path: &str) -> String {
@@ -126,18 +146,18 @@ fn with_key(request: reqwest::RequestBuilder, place: &Place) -> reqwest::Request
     }
 }
 
-fn local_models(settings: &Settings) -> Vec<Value> {
-    models::find(&settings.model_folders)
-        .into_iter()
-        .map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some() }))
-        .collect()
+fn local_models(settings: &Settings) -> Value {
+    let found = models::find(&settings.model_folders);
+    let models: Vec<Value> = found.models.into_iter().map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some(), "family": m.family })).collect();
+    json!({ "models": models, "loras": found.loras, "offline": [] })
 }
 
 /// Every model that can be talked to: `place` and `id` together name one. A place that is
 /// switched off takes seconds to give up on, so the window asks for the ones here first.
 async fn all_models(s: Ctx) -> Json<Value> {
     let settings = store::settings();
-    let mut list = local_models(&settings);
+    let mut all = local_models(&settings);
+    let mut list = vec![];
     let mut asks = vec![];
     for place in settings.places {
         let ask = with_key(s.http.get(address(&place, "models")), &place).timeout(Duration::from_secs(4)).send();
@@ -154,10 +174,22 @@ async fn all_models(s: Ctx) -> Json<Value> {
             None => offline.push(place.label),
         }
     }
-    Json(json!({ "models": list, "offline": offline }))
+    all["models"].as_array_mut().unwrap().extend(list);
+    all["offline"] = json!(offline);
+    Json(all)
 }
 
-async fn change_settings(s: Ctx, Json(settings): Json<Settings>) -> Answer {
+/// Takes only the parts that changed.
+async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let settings = store::merged(&part).map_err(wrong)?;
+    if settings.share.port < 1024 || settings.share.port == PORT {
+        return Err(wrong("The port should be a number from 1024 to 65535 that no other program uses."));
+    }
+    if settings.share.on && settings.share.key.len() < 8 {
+        return Err(wrong("The key should be at least 8 letters."));
+    }
     for place in &settings.places {
         if !(place.base_url.starts_with("http://") || place.base_url.starts_with("https://")) {
             return Err(wrong(format!("The address of {} should start with http:// or https://", place.label)));
@@ -176,6 +208,7 @@ async fn change_settings(s: Ctx, Json(settings): Json<Settings>) -> Answer {
     }
     store::save_settings(&settings).map_err(wrong)?;
     s.tools.sync();
+    s.door.sync();
     s.ear.warm();
     if !settings.kyanite {
         s.kyanite.all_ended().await;
@@ -206,13 +239,104 @@ async fn call_tool(s: Ctx, Json(body): Json<Value>) -> Json<Value> {
     Json(s.tools.call(body["server"].as_str().unwrap_or_default(), body["tool"].as_str().unwrap_or_default(), args).await)
 }
 
-async fn pick() -> Json<Value> {
-    let picked = rfd::AsyncFileDialog::new().set_title("Choose a folder with models in it").pick_folder().await;
+async fn pick(Json(body): Json<Value>) -> Json<Value> {
+    let picked = rfd::AsyncFileDialog::new().set_title(body["title"].as_str().unwrap_or("Choose a folder with models in it")).pick_folder().await;
     Json(json!({ "path": picked.map(|p| p.path().to_string_lossy().into_owned()) }))
 }
 
+/// Reading many files is done where it holds nothing else up.
+async fn aside(work: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Answer {
+    tokio::task::spawn_blocking(work).await.map_err(wrong)?.map(Json).map_err(wrong)
+}
+
+async fn skill(Path(what): Path<String>, Json(body): Json<Value>) -> Answer {
+    aside(move || {
+        let get = |name: &str| body[name].as_str().unwrap_or_default();
+        match what.as_str() {
+            "text" => skills::text(get("id"), body["whole"] == true).map(|text| json!({ "text": text })),
+            "file" => skills::file(get("id"), get("file")).map(|text| json!({ "text": text })),
+            "save" => skills::save(body["id"].as_str(), get("name"), get("about"), get("text")).map(|id| json!({ "id": id })),
+            "copy" => skills::copy(get("from")).map(|count| json!({ "count": count })),
+            "remove" => skills::remove(get("id")).map(|_| json!({})),
+            _ => Err("There is nothing by that name.".into()),
+        }
+    })
+    .await
+}
+
+async fn work_call(s: Ctx, Json(body): Json<Value>) -> Json<Value> {
+    let get = |name: &str| body[name].as_str().unwrap_or_default();
+    Json(s.bench.call(get("chat"), get("call"), get("folder"), get("tool"), body["args"].clone(), body["room"].as_u64().unwrap_or(24_000) as usize).await)
+}
+
+async fn work_other(s: Ctx, Path(what): Path<String>, Json(body): Json<Value>) -> Answer {
+    if what == "stop" {
+        return Ok(Json(json!({ "done": s.bench.stop(body["chat"].as_str().unwrap_or_default(), body["id"].as_str().unwrap_or_default()) })));
+    }
+    aside(move || {
+        let get = |name: &str| body[name].as_str().unwrap_or_default();
+        match what.as_str() {
+            "about" => work::about(get("folder")),
+            "preview" => work::preview(get("folder"), get("tool"), &body["args"]),
+            "change" => work::shown(get("chat"), get("call")),
+            "undo" => work::undo(get("chat"), get("call"), body["back"] != false, body["anyway"] == true),
+            _ => Err("There is nothing by that name.".into()),
+        }
+    })
+    .await
+}
+
+/// What takes up room on this computer.
+async fn storage() -> Answer {
+    aside(|| {
+        let of = |name: &str| store::weight(&store::root().join(name));
+        let found = models::find(&store::settings().model_folders);
+        let models: u64 = found.models.iter().map(|m| m.size).chain(found.loras.iter().map(|l| l.size)).sum();
+        Ok(json!({ "chats": of("chats"), "undo": of("undo"), "engine": of("engine"), "speech": of("speech"), "skills": of("skills"), "models": models }))
+    })
+    .await
+}
+
+async fn clear_undo(s: Ctx) -> Answer {
+    s.bench.cleared();
+    aside(|| {
+        let folder = store::root().join("undo");
+        if folder.exists() {
+            std::fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        }
+        Ok(json!({}))
+    })
+    .await
+}
+
+/// Takes what is not words out of a request, and says what was there.
+fn worded(body: &Value) -> Value {
+    let mut body = body.clone();
+    for part in body["messages"].as_array_mut().into_iter().flatten().filter_map(|m| m["content"].as_array_mut()).flatten() {
+        let kind = part["type"].as_str().unwrap_or_default();
+        if kind != "text" {
+            let size = part.to_string().len() / 1370;
+            *part = json!({ "type": "text", "text": format!("[{}, {size} KB]", if kind == "input_audio" { "sound" } else { "picture" }) });
+        }
+    }
+    body
+}
+
+/// Exactly what a model was last sent in a chat: as it was asked, and, while it is loaded, as the one long text it reads.
+async fn sent(s: Ctx, Path(chat): Path<String>) -> Answer {
+    let Some(body) = s.sent.lock().unwrap().get(&chat).cloned() else { return Ok(Json(json!({ "asked": null, "text": null }))) };
+    let engine = s.engine.status();
+    let mut text = Value::Null;
+    if body["place"] == HERE && engine.stage == Stage::Ready && engine.model.as_deref() == body["model"].as_str() {
+        let ask = s.http.post(format!("http://127.0.0.1:{}/apply-template", engine.port)).bearer_auth(engine.key).timeout(Duration::from_secs(20)).json(&body).send();
+        let said: Option<Value> = async { ask.await.ok()?.error_for_status().ok()?.json().await.ok() }.await;
+        text = said.map(|v| v["prompt"].clone()).unwrap_or_default();
+    }
+    Ok(Json(json!({ "asked": body, "text": text })))
+}
+
 fn local(id: &str) -> Result<Model, Problem> {
-    models::find(&store::settings().model_folders).into_iter().find(|m| m.id == id).ok_or_else(|| wrong("That model is no longer in your model folders."))
+    models::find(&store::settings().model_folders).models.into_iter().find(|m| m.id == id).ok_or_else(|| wrong("That model is no longer in your model folders."))
 }
 
 async fn load(s: Ctx, Json(body): Json<Value>) -> Answer {
@@ -298,10 +422,34 @@ async fn export(Json(body): Json<Value>) -> Answer {
     Ok(Json(json!({ "saved": true })))
 }
 
-/// Shows the folder everything is kept in. Only ever that one.
-async fn open_folder() -> Answer {
+/// Saves many texts, each in a file of its own, in a folder you choose.
+async fn export_many(Json(body): Json<Value>) -> Answer {
+    let Some(folder) = rfd::AsyncFileDialog::new().set_title("Choose where to save them").pick_folder().await else { return Ok(Json(json!({ "saved": 0 }))) };
+    aside(move || {
+        let mut saved = 0;
+        for file in body["files"].as_array().into_iter().flatten() {
+            let name: String = file["name"].as_str().unwrap_or("chat").chars().filter(|c| !c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).collect();
+            let name = name.trim().trim_end_matches('.');
+            let name = if name.is_empty() { "chat" } else { name };
+            // Nothing already there is written over.
+            let path = (1..).map(|n| folder.path().join(if n == 1 { format!("{name}.md") } else { format!("{name} ({n}).md") })).find(|p| !p.exists()).unwrap();
+            std::fs::write(path, file["text"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+            saved += 1;
+        }
+        Ok(json!({ "saved": saved }))
+    })
+    .await
+}
+
+/// Shows the folder everything is kept in, or one of ours in it. Never any other.
+async fn open_folder(Json(body): Json<Value>) -> Answer {
+    let folder = match body["what"].as_str() {
+        Some(name @ ("logs" | "skills" | "chats")) => store::root().join(name),
+        _ => store::root(),
+    };
+    std::fs::create_dir_all(&folder).map_err(wrong)?;
     let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(program).arg(store::root()).spawn().map_err(wrong)?;
+    std::process::Command::new(program).arg(folder).spawn().map_err(wrong)?;
     Ok(Json(json!({})))
 }
 
@@ -311,20 +459,28 @@ async fn chat(s: Ctx, Json(mut body): Json<Value>) -> Result<Response, Problem> 
     let place = body["place"].as_str().unwrap_or(HERE).to_owned();
     let model = body["model"].as_str().unwrap_or_default().to_owned();
     let effort = body["effort"].as_str().unwrap_or_default().to_owned();
+    let chat = body["chat"].as_str().unwrap_or_default().to_owned();
     let asked = body.as_object_mut().ok_or_else(|| wrong("Nothing was asked."))?;
     asked.remove("place");
     asked.remove("effort");
+    asked.remove("chat");
     body["stream"] = json!(true);
     body["stream_options"] = json!({ "include_usage": true });
 
     let mut left_out = false;
+    let mut answering = None;
     let request = if place == HERE {
         let model = local(&model)?;
         if model.eyes.is_none() {
             left_out = blindfold(&mut body);
         }
+        if s.engine.taken(&model) {
+            return Err(Problem(StatusCode::CONFLICT, "Another model is in the middle of a reply, in another window or for another program. Wait for it, or stop it.".into()));
+        }
+        answering = Some(s.engine.answering());
         let engine = s.engine.ready(&model).await.map_err(|why| Problem(StatusCode::SERVICE_UNAVAILABLE, why))?;
         set_effort(&mut body, &effort, &engine.info.unwrap_or_default());
+        engine::strengths(&mut body, &model.id);
         body["reasoning_control"] = json!(true);
         body["return_progress"] = json!(true);
         s.http.post(format!("http://127.0.0.1:{}/v1/chat/completions", engine.port)).bearer_auth(engine.key)
@@ -338,6 +494,17 @@ async fn chat(s: Ctx, Json(mut body): Json<Value>) -> Result<Response, Problem> 
         }
         with_key(s.http.post(address(place, "chat/completions")), place)
     };
+
+    if !chat.is_empty() {
+        let mut kept = worded(&body);
+        kept["place"] = json!(place);
+        kept["model"] = json!(body["model"]);
+        let mut sent = s.sent.lock().unwrap();
+        if sent.len() > 20 && !sent.contains_key(&chat) {
+            sent.clear();
+        }
+        sent.insert(chat, kept);
+    }
 
     let send = |body: &Value| request.try_clone().unwrap().json(body).send();
     let unreachable = |e: reqwest::Error| Problem(StatusCode::BAD_GATEWAY, format!("The model could not be reached: {}", e.without_url()));
@@ -353,7 +520,11 @@ async fn chat(s: Ctx, Json(mut body): Json<Value>) -> Result<Response, Problem> 
         let why = said["error"]["message"].as_str().or(said["error"].as_str()).unwrap_or("no reason given");
         return Err(Problem(StatusCode::BAD_GATEWAY, format!("The model refused ({}): {why}", status.as_u16())));
     }
-    let mut response = Response::new(Body::from_stream(answer.bytes_stream()));
+    let mut response = Response::new(Body::from_stream(answer.bytes_stream().map(move |piece| {
+        // Kept until the last of it has gone by, so nothing else puts another model in its place.
+        let _still = &answering;
+        piece
+    })));
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     if left_out {
         response.headers_mut().insert("x-pictures-left-out", HeaderValue::from_static("1"));
@@ -372,6 +543,8 @@ async fn write_chat(Path(id): Path<String>, Json(chat): Json<Value>) -> Answer {
 
 async fn remove_chat(s: Ctx, Path(id): Path<String>) -> Answer {
     store::remove_chat(&id).map_err(wrong)?;
+    s.bench.forget(&id);
+    s.sent.lock().unwrap().remove(&id);
     s.kyanite.ended(&id).await;
     Ok(Json(json!({})))
 }

@@ -1,4 +1,5 @@
-import type { Call, Chat, Server, ServerState, Tool } from "./api";
+import type { Call, Chat, Server, ServerState, Skill, Tool } from "./api";
+import { skillTools, WORK, WORK_TOOLS } from "./work";
 
 // Tools as a model is offered them, and servers as people paste them.
 
@@ -18,9 +19,12 @@ export const ruleFor = (server: Server, tool: Tool): Rule => (server.rules[tool.
 /** The separate Kyanite app's own tools, which come and go with it. Kept in step with `is_it` in kyanite.rs. */
 export const isKyanite = (server: Server) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):47600(\/|$)/.test(server.url);
 
-/** The tools a chat has on. */
-export function offered(chat: Chat, servers: Server[], states: Record<string, ServerState>): Offered[] {
-  const all = servers.filter((s) => chat.tools.includes(s.id)).flatMap((server) => (states[server.id]?.tools ?? []).filter((tool) => ruleFor(server, tool) !== "off").map((tool) => ({ server, tool })));
+/** The tools a chat has on. `skills`: those a model may turn to by itself. */
+export function offered(chat: Chat, servers: Server[], states: Record<string, ServerState>, skills: Skill[]): Offered[] {
+  // A model held to a shape cannot ask for a tool.
+  if (chat.format) return [];
+  const own = [...(chat.work ? WORK_TOOLS.map((tool) => ({ server: WORK, tool })) : []), ...skillTools(chat, skills)];
+  const all = [...own, ...servers.filter((s) => chat.tools.includes(s.id)).flatMap((server) => (states[server.id]?.tools ?? []).filter((tool) => ruleFor(server, tool) !== "off").map((tool) => ({ server, tool })))];
   const taken = new Set<string>();
   return all.map(({ server, tool }) => {
     // Its own name where that will do: a small model gets short names right more often.

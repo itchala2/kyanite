@@ -61,3 +61,13 @@ export function Picks<T extends string>({ value, options, onPick }: { value: T; 
     </div>
   );
 }
+
+/** What few people need, out of the way until it is asked for. */
+export function Advanced({ children }: { children: ReactNode }) {
+  return (
+    <details className="card">
+      <summary>Advanced</summary>
+      {children}
+    </details>
+  );
+}

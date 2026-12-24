@@ -1,14 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { Attachment, Prompt } from "../lib/api";
+import type { Attachment, Prompt, Skill } from "../lib/api";
 import { read } from "../lib/files";
 import { type Recording, record } from "../lib/mic";
 import { usePref } from "../lib/prefs";
+import type { Draft } from "../lib/windows";
+import { doubt, slug } from "../lib/work";
 import { Popover } from "./Popover";
 import { Waves } from "./Waves";
 
 const LONG_PASTE = 5000;
 /** What was being written in each chat, so looking at another does not lose it. */
-const drafts = new Map<string, { text: string; files: Attachment[] }>();
+export const drafts = new Map<string, Draft>();
 
 export function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (n: number) => void }) {
   return (
@@ -41,11 +43,14 @@ export function Composer({
   busy,
   elsewhere,
   prompts,
+  skills,
+  folder,
   controls,
   meter,
   onSend,
   onStop,
   onPrompts,
+  onSkills,
 }: {
   chatId: string;
   ready: boolean;
@@ -56,14 +61,22 @@ export function Composer({
   /** Something else is being written: one at a time. */
   elsewhere: string | null;
   prompts: Prompt[];
+  skills: Skill[];
+  /** The chat works in a folder. */
+  folder: boolean;
   controls: ReactNode;
   meter: ReactNode;
-  onSend: (text: string, files: Attachment[]) => void;
+  onSend: (text: string, files: Attachment[], skills: Skill[]) => void;
   onStop: () => void;
   onPrompts: () => void;
+  onSkills: () => void;
 }) {
   const [text, setText] = useState(() => drafts.get(chatId)?.text ?? "");
   const [files, setFiles] = useState<Attachment[]>(() => drafts.get(chatId)?.files ?? []);
+  const [picked, setPicked] = useState<Skill[]>(() => drafts.get(chatId)?.skills ?? []);
+  /** Which skill in the list Enter takes, and whether the list was sent away. */
+  const [mark, setMark] = useState(0);
+  const [shut, setShut] = useState(false);
   const [reading, setReading] = useState(0);
   const [bad, setBad] = useState<string | null>(null);
   const [over, setOver] = useState(false);
@@ -73,8 +86,27 @@ export function Composer({
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    drafts.set(chatId, { text, files });
-  }, [chatId, text, files]);
+    drafts.set(chatId, { text, files, skills: picked });
+  }, [chatId, text, files, picked]);
+  // ── Skills ─
+  const wanted = /^\/(\S*)$/.exec(text)?.[1].toLowerCase();
+  const left = skills.filter((s) => !picked.some((p) => p.id === s.id));
+  const list = wanted === undefined || shut ? null : left.filter((s) => slug(s.name).includes(wanted)).sort((a, b) => Number(slug(b.name).startsWith(wanted)) - Number(slug(a.name).startsWith(wanted)));
+  const at = Math.min(mark, (list?.length ?? 1) - 1);
+  const pick = (skill: Skill, rest = "") => {
+    setPicked((now) => [...now, skill]);
+    setText(rest);
+    setMark(0);
+    setTimeout(() => box.current?.focus());
+  };
+  const write = (now: string) => {
+    setShut(false);
+    // Its whole name and a space, or pasted with what to do.
+    const [, name, rest] = /^\/(\S+)\s([\s\S]*)$/.exec(now) ?? [];
+    const skill = name && left.find((s) => slug(s.name) === name.toLowerCase());
+    if (skill) pick(skill, rest);
+    else setText(now);
+  };
   // ── Talking ─
   const [hearing, setHearing] = useState<"starting" | "on" | "finishing" | null>(null);
   const loud = useRef<number[]>([]);
@@ -174,14 +206,15 @@ export function Composer({
         .finally(() => setReading((n) => n - 1));
     }
   };
-  const can = ready && !busy && !elsewhere && !reading && (text.trim() !== "" || files.length > 0 || hearing === "on") && hearing !== "starting" && hearing !== "finishing";
+  const can = ready && !busy && !elsewhere && !reading && (text.trim() !== "" || files.length > 0 || picked.length > 0 || hearing === "on") && hearing !== "starting" && hearing !== "finishing";
   const send = async () => {
     if (!can) return;
     const words = hearing ? await hush() : text;
-    if (words === null || gone.current || (!words.trim() && !files.length)) return;
-    onSend(words.trim(), files);
+    if (words === null || gone.current || (!words.trim() && !files.length && !picked.length)) return;
+    onSend(words.trim(), files, picked);
     setText("");
     setFiles([]);
+    setPicked([]);
     setBad(null);
   };
   const lost = [sees === false && files.some((f) => f.kind === "image") && "see pictures", hears === false && files.some((f) => f.kind === "audio") && "hear sound"].filter(Boolean).join(" or ");
@@ -200,6 +233,33 @@ export function Composer({
         add([...e.dataTransfer.files]);
       }}
     >
+      {list && (
+        <div className="slash" role="listbox" aria-label="Skills">
+          {list.map((skill, n) => (
+            <button key={skill.id} role="option" aria-selected={n === at} className={n === at ? "is-on" : ""} ref={(el) => void (n === at && el?.scrollIntoView({ block: "nearest" }))} onMouseMove={() => setMark(n)} onClick={() => pick(skill)}>
+              <b>/{slug(skill.name)}</b>
+              <span>{skill.about}</span>
+              {doubt(skill, folder) && <em>{doubt(skill, folder)}</em>}
+            </button>
+          ))}
+          {!list.length && <p className="muted">{skills.length ? "No skill by that name." : "You have no skills yet."}</p>}
+          <button onClick={onSkills}>
+            <span>{skills.length ? "Add or change skills" : "Add your first skill"}</span>
+          </button>
+        </div>
+      )}
+      {picked.length > 0 && (
+        <div className="skill-chips">
+          {picked.map((skill) => (
+            <span key={skill.id}>
+              /{slug(skill.name)}
+              <button onClick={() => setPicked(picked.filter((p) => p !== skill))} aria-label={`Take ${skill.name} off`}>
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {files.length > 0 && <Files files={files} onRemove={(n) => setFiles(files.filter((_, i) => i !== n))} />}
       {reading > 0 && <p className="muted waiting">Reading the file</p>}
       {bad && <p className="muted is-bad">{bad}</p>}
@@ -211,8 +271,8 @@ export function Composer({
         value={text}
         // Two would be writing in it at once.
         readOnly={hearing !== null}
-        placeholder={over ? "Drop it here" : hearing === "starting" ? "Waiting for the microphone" : hearing ? "Listening" : ready ? "Say something" : "Pick a model first"}
-        onChange={(e) => setText(e.target.value)}
+        placeholder={over ? "Drop it here" : hearing === "starting" ? "Waiting for the microphone" : hearing ? "Listening" : ready ? (picked.length ? "What should it do?" : skills.length ? "Say something, or type / for a skill" : "Say something") : "Pick a model first"}
+        onChange={(e) => write(e.target.value)}
         onPaste={(e) => {
           const { files: pasted } = e.clipboardData;
           const words = e.clipboardData.getData("text/plain");
@@ -225,6 +285,22 @@ export function Composer({
           }
         }}
         onKeyDown={(e) => {
+          if (list && !e.nativeEvent.isComposing) {
+            const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+            if (step && list.length) {
+              e.preventDefault();
+              return setMark((at + step + list.length) % list.length);
+            }
+            if ((e.key === "Enter" || e.key === "Tab") && list[at] && !e.shiftKey) {
+              e.preventDefault();
+              return pick(list[at]);
+            }
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              return setShut(true);
+            }
+          }
+          if (e.key === "Backspace" && !text && picked.length) return setPicked(picked.slice(0, -1));
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
           if (enter !== "on" && !e.ctrlKey && !e.metaKey) return;
           e.preventDefault();
@@ -243,6 +319,18 @@ export function Composer({
               >
                 <span>Files</span>
                 <small>pictures, PDFs, documents, code, sound</small>
+              </button>
+              <button
+                onClick={() => {
+                  // The list opens above where you type.
+                  if (!text.trim()) write("/");
+                  else onSkills();
+                  close();
+                  box.current?.focus();
+                }}
+              >
+                <span>A skill</span>
+                <small>or type /</small>
               </button>
               <h3>Saved prompts</h3>
               {prompts.map((prompt) => (

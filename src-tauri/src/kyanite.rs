@@ -99,7 +99,7 @@ impl Link {
             new
         };
         if new {
-            self.post(&json!({ "hook_event_name": "SessionStart", "session_id": chat, "model": event["model"] })).await;
+            self.post(&json!({ "hook_event_name": "SessionStart", "session_id": chat, "model": event["model"], "cwd": event["cwd"] })).await;
         }
         let said = self.post(&event.take()).await?;
         said["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_owned)

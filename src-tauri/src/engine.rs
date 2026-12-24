@@ -3,7 +3,7 @@
 use crate::{models::Model, store::{self, Settings}};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::VecDeque, path::PathBuf, process::Stdio, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Mutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncRead, BufReader}, process::Command, sync::{oneshot, watch}};
 
 /// What the engine says about the model it has loaded.
@@ -58,6 +58,8 @@ pub struct Status {
     pub port: u16,
     #[serde(skip)]
     pub key: String,
+    #[serde(skip)]
+    pub pid: Option<u32>,
     /// How it was started, to tell when a setting has changed since.
     #[serde(skip)]
     how: Vec<String>,
@@ -71,8 +73,19 @@ pub struct Engine {
     /// Dropped or sent to, it ends the running engine.
     halt: Mutex<Option<oneshot::Sender<()>>>,
     log: Arc<Mutex<VecDeque<String>>>,
+    /// How many replies are being written.
+    answering: Arc<AtomicUsize>,
     #[cfg(windows)]
     job: Option<win32job::Job>,
+}
+
+/// Held for as long as a reply is being written.
+pub struct Answering(Arc<AtomicUsize>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
 }
 
 /// The newest engine in `~/.kyanite-core/engine`, or the one chosen in Settings.
@@ -94,6 +107,8 @@ fn explain(log: &VecDeque<String>) -> String {
     let has = |words: &[&str]| words.iter().any(|word| all.contains(word));
     if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
         "This model is a newer kind than the engine knows. A newer llama.cpp should run it.".into()
+    } else if has(&["lora adapter", "apply lora", "load lora", "lora tensor"]) {
+        "An add-on (LoRA) chosen for this model does not fit it. Take it off in Settings, under My models.".into()
     } else if has(&["out of memory", "failed to allocate", "unable to allocate", "bad allocation", "erroroutofdevicememory"]) {
         "There is not enough memory for this model. Try a smaller context for it in Settings, or a smaller version of the model.".into()
     } else if has(&["invalid magic", "failed to read magic", "corrupted", "not within the file bounds"]) {
@@ -134,6 +149,8 @@ fn words(text: &str) -> Vec<String> {
 fn arguments(model: &Model, settings: &Settings) -> Vec<String> {
     let tuning = settings.tuning.get(&model.id).cloned().unwrap_or_default();
     let mut args: Vec<String> = ["--model", &model.id, "--host", "127.0.0.1"].map(String::from).into();
+    // What programs that use it from outside are told its name is, in place of its whole path.
+    args.extend(["--alias".into(), model.name.replace(',', " ")]);
     args.extend(["--ctx-size".into(), tuning.context.unwrap_or(settings.context).to_string()]);
     if tuning.small_memory {
         args.extend(["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"].map(String::from));
@@ -150,13 +167,26 @@ fn arguments(model: &Model, settings: &Settings) -> Vec<String> {
     if let Some(layers) = tuning.gpu_layers {
         args.extend(["--n-gpu-layers".into(), layers.to_string()]);
     }
+    // How strongly each works is said with every message instead, so changing that loads nothing again.
+    for lora in &tuning.loras {
+        args.extend(["--lora".into(), if lora.path.contains(',') { format!("\"{}\"", lora.path) } else { lora.path.clone() }]);
+    }
     args.extend(words(&tuning.extra));
     args
 }
 
-fn secret() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    (0..4).map(|n| format!("{:016x}", RandomState::new().hash_one(n))).collect()
+/// Says how strongly each add-on of a model should work, in the order it was given them.
+pub fn strengths(body: &mut Value, model: &str) {
+    let loras = store::settings().tuning.get(model).map(|t| t.loras.clone()).unwrap_or_default();
+    if !loras.is_empty() {
+        body["lora"] = loras.iter().enumerate().map(|(id, l)| serde_json::json!({ "id": id, "scale": l.strength })).collect();
+    }
+}
+
+pub fn secret() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("Windows always has random numbers");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub async fn keep(log: Arc<Mutex<VecDeque<String>>>, from: impl AsyncRead + Unpin) {
@@ -170,13 +200,24 @@ pub async fn keep(log: Arc<Mutex<VecDeque<String>>>, from: impl AsyncRead + Unpi
     }
 }
 
+/// Ends a program and everything it started when what this gives back is dropped, or the app is gone.
+#[cfg(windows)]
+pub fn job_for(child: &tokio::process::Child) -> Option<win32job::Job> {
+    let mut limits = win32job::ExtendedLimitInfo::new();
+    limits.limit_kill_on_job_close();
+    let job = win32job::Job::create_with_limit_info(&limits).ok()?;
+    job.assign_process(child.raw_handle()? as isize).ok()?;
+    Some(job)
+}
+
 impl Engine {
     pub fn new() -> Self {
-        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, port: 0, key: String::new(), how: vec![], run: 0 };
+        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, port: 0, key: String::new(), pid: None, how: vec![], run: 0 };
         Engine {
             status: watch::channel(idle).0,
             halt: Mutex::new(None),
             log: Arc::default(),
+            answering: Arc::default(),
             // Windows ends everything in this job when the app is gone, however it went, so no model is left holding the graphics card.
             #[cfg(windows)]
             job: {
@@ -195,9 +236,21 @@ impl Engine {
         self.log.lock().unwrap().iter().cloned().collect()
     }
 
+    /// Says that a reply is being written, until what it gives back is dropped.
+    pub fn answering(&self) -> Answering {
+        self.answering.fetch_add(1, SeqCst);
+        Answering(self.answering.clone())
+    }
+
+    /// Whether starting `model` would cut off a reply another one is writing.
+    pub fn taken(&self, model: &Model) -> bool {
+        let now = self.status();
+        self.answering.load(SeqCst) > 0 && matches!(now.stage, Stage::Loading | Stage::Ready) && now.model.as_ref() != Some(&model.id)
+    }
+
     pub fn stop(&self) {
         let halt = self.halt.lock().unwrap().take();
-        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, run: s.run + 1, ..s.clone() });
+        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, pid: None, run: s.run + 1, ..s.clone() });
         drop(halt);
     }
 
@@ -213,7 +266,7 @@ impl Engine {
         let (stop, stopped) = oneshot::channel();
         let before = halt.replace(stop);
         let run = now.run + 1;
-        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, port: 0, key: secret(), how, run };
+        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, port: 0, key: secret(), pid: None, how, run };
         self.status.send_replace(next.clone());
         drop(before);
         let engine = self.clone();
@@ -246,6 +299,7 @@ impl Engine {
             return Ok(());
         }
         let mut child = command.spawn().map_err(|e| format!("The engine could not be started: {e}"))?;
+        self.change(mine.run, |s| s.pid = child.id());
         #[cfg(windows)]
         if let (Some(job), Some(handle)) = (&self.job, child.raw_handle()) {
             let _ = job.assign_process(handle as isize);
@@ -322,7 +376,7 @@ mod tests {
 
     #[test]
     fn what_is_not_chosen_is_left_to_the_engine() {
-        let model = Model { id: "m.gguf".into(), name: "m".into(), size: 1, eyes: None };
+        let model = Model { id: "m.gguf".into(), name: "m".into(), size: 1, eyes: None, family: String::new() };
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         let plain = arguments(&model, &settings);
         assert!(!plain.iter().any(|a| a == "--n-gpu-layers" || a == "--mmproj"));

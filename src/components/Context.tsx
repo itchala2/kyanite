@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, asSent, type Chat, type Count, resultFor, roomFor, wording } from "../lib/api";
+import { api, asSent, type Chat, type Count, resultFor, roomFor, skillWords, wording } from "../lib/api";
+import { workWords } from "../lib/work";
 import { asOffered, type Offered } from "../lib/tools";
 import { Popover } from "./Popover";
 
@@ -16,6 +17,8 @@ function split(chat: Chat, tools: Offered[], size: number | null) {
     tools: tools.length ? JSON.stringify(asOffered(tools)) : "",
     results: steps.flatMap((s) => s.calls.map((c) => resultFor(c, roomFor(size)))).join("\n"),
     system: chat.system,
+    skills: [...chat.skills, ...live.flatMap((m) => m.skills ?? [])].map(skillWords).join("\n"),
+    folder: chat.work ? workWords(chat.work) : "",
     summary: chat.condensed?.summary ?? "",
     you: live.filter((m) => m.role === "user").map((m) => m.text).join("\n"),
     replies: live.filter((m) => m.role === "assistant").flatMap((m) => [...(m.steps ?? []).flatMap((s) => [s.text, ...s.calls.map((c) => c.args)]), m.text]).filter(Boolean).join("\n"),
@@ -74,6 +77,8 @@ export function Context({
   const files = Object.entries(parts).filter(([name]) => name.startsWith("file "));
   const rows = [
     { name: "Instructions", tokens: parts.system ?? 0, tone: 1 },
+    { name: "Skills", tokens: parts.skills ?? 0, tone: 9 },
+    { name: "About the folder", tokens: parts.folder ?? 0, tone: 10 },
     { name: "Summary of earlier", tokens: parts.summary ?? 0, tone: 2 },
     { name: "Files", tokens: files.reduce((a, [, n]) => a + n, 0), tone: 3 },
     { name: "Tools it can use", tokens: parts.tools ?? 0, tone: 7 },

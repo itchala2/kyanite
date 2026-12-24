@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { Call, Message } from "../lib/api";
+import type { Call, Message, Shown } from "../lib/api";
 import { Markdown } from "../lib/markdown";
 import { gist } from "../lib/tools";
+import { changesFiles, slug } from "../lib/work";
+import { Changes } from "./Diff";
 import { Files } from "./Composer";
 
 export function Copy({ text }: { text: string }) {
@@ -29,6 +31,33 @@ export interface Actions {
   answerNow: () => void;
   /** Says whether it may use a tool it asked for. */
   allow: (call: string, how: "once" | "always" | "no") => void;
+  /** What a tool changed in the folder, or would. */
+  changed: (call: Call) => Promise<Shown>;
+  /** Puts changes back, or does them again. Gives the files that were changed since, and then stops there. */
+  undo: (calls: Call[], back: boolean, anyway?: boolean) => Promise<string[]>;
+}
+
+/** Undoes one change or several, newest first. */
+function Undo({ calls, all, act }: { calls: Call[]; all?: boolean; act: Actions }) {
+  const [since, setSince] = useState<string[]>([]);
+  const [bad, setBad] = useState<string | null>(null);
+  const back = calls.some((c) => !c.undone);
+  const go = (anyway: boolean) => {
+    setBad(null);
+    const some = calls.filter((c) => !c.undone === back);
+    act.undo(back ? [...some].reverse() : some, back, anyway).then(setSince, (why: Error) => setBad(why.message));
+  };
+  return (
+    <>
+      <button onClick={() => go(false)}>{back ? (all ? "Undo all changes" : "Undo") : all ? "Do all changes again" : "Do it again"}</button>
+      {since.length > 0 && (
+        <span className="is-bad">
+          {since.join(", ")} was changed again after this. <button onClick={() => go(true)}>{back ? "Undo" : "Do it"} anyway</button>
+        </span>
+      )}
+      {bad && <span className="is-bad">{bad}</span>}
+    </>
+  );
 }
 
 const STATES: Record<Call["state"], string> = { waiting: "next", asking: "needs your OK", running: "working", done: "", failed: "did not work", refused: "not allowed", stopped: "stopped" };
@@ -44,7 +73,10 @@ function tidy(args: string): string {
 }
 
 /** One use of a tool: a line, with what went in and came out behind it. */
-function Used({ call, allow }: { call: Call; allow: Actions["allow"] }) {
+function Used({ call, free, act }: { call: Call; free: boolean; act: Actions }) {
+  const { allow } = act;
+  const ours = call.server === "Kyanite Core";
+  const changes = ours && changesFiles(call.tool);
   const [opened, setOpened] = useState(false);
   const asking = call.state === "asking";
   const given = tidy(call.args);
@@ -54,12 +86,14 @@ function Used({ call, allow }: { call: Call; allow: Actions["allow"] }) {
         <i className={opened || asking ? "is-open" : ""} />
         <b>{call.tool || call.name}</b>
         <span>{asking ? call.server : gist(call)}</span>
-        <em>{STATES[call.state]}</em>
+        <em>{call.undone ? "undone" : call.files && call.state === "done" ? (call.files === 1 ? "changed 1 file" : `changed ${call.files} files`) : STATES[call.state]}</em>
       </button>
       {(opened || asking) && (
         <div>
-          {given && <pre>{given}</pre>}
-          {call.result && (
+          {given && !(changes && (asking || call.files)) && <pre>{given}</pre>}
+          {((changes && asking) || !!call.files) && <Changes call={call} look={act.changed} />}
+          {call.partial && <p className="muted is-bad">This folder has more files than are looked at, so files the command made or deleted may be missing here, and those cannot be undone.</p>}
+          {call.result && !(changes && call.files) && (
             <>
               <h4>What it said</h4>
               <pre>{call.result}</pre>
@@ -68,13 +102,18 @@ function Used({ call, allow }: { call: Call; allow: Actions["allow"] }) {
           {!given && !call.result && <p className="muted">{call.state === "done" ? "It was given nothing and said nothing." : "It is given nothing."}</p>}
         </div>
       )}
+      {!!call.files && free && (
+        <footer>
+          <Undo calls={[call]} act={act} />
+        </footer>
+      )}
       {call.images?.map((src, n) => <img key={n} src={src} alt={`From ${call.tool}`} />)}
       {asking && (
         <div className="picks">
           <button className="is-on" onClick={() => allow(call.id, "once")}>
             Allow
           </button>
-          <button onClick={() => allow(call.id, "always")}>Always allow this tool</button>
+          <button onClick={() => allow(call.id, "always")}>{changes ? "Allow all file changes in this chat" : ours ? "Always allow this command here" : "Always allow this tool"}</button>
           <button onClick={() => allow(call.id, "no")}>Don't allow</button>
         </div>
       )}
@@ -93,6 +132,13 @@ function Yours({ message, n, last, free, act }: { message: Message; n: number; l
   return (
     <article className={`said is-you${editing ? " is-editing" : ""}`}>
       <div className="bubble">
+        {!!message.skills?.length && (
+          <div className="skill-chips">
+            {message.skills.map((s) => (
+              <span key={s.id}>/{slug(s.name)}</span>
+            ))}
+          </div>
+        )}
         {files.length > 0 && <Files files={files} />}
         {editing ? (
           <>
@@ -154,6 +200,7 @@ export const Reply = memo(function Reply({
   const [opened, setOpened] = useState<boolean | null>(null);
   if (message.role === "user") return <Yours message={message} n={n} last={last} free={free} act={act} />;
   const { text, thinking, stats, problem, note, stopped, model, takes, at = 0, steps = [] } = message;
+  const changed = steps.flatMap((s) => s.calls).filter((c) => c.files);
   const using = steps.at(-1)?.calls.some((c) => ["waiting", "asking", "running"].includes(c.state));
   const pondering = writing && !!thinking && !text;
   // Thinking is open while it is all there is to see, and folds away as the answer starts, unless you chose otherwise.
@@ -174,7 +221,7 @@ export const Reply = memo(function Reply({
           )}
           {step.text && <Markdown text={step.text} />}
           {step.calls.map((call) => (
-            <Used key={call.id} call={call} allow={act.allow} />
+            <Used key={call.id} call={call} free={free} act={act} />
           ))}
         </div>
       ))}
@@ -211,6 +258,7 @@ export const Reply = memo(function Reply({
         {!writing && text && <Copy text={text} />}
         {free && last && <button onClick={act.again}>Try again</button>}
         {free && (text || steps.length > 0) && <button onClick={() => act.branch(n)}>New chat from here</button>}
+        {free && changed.length > 1 && <Undo calls={changed} all act={act} />}
         {stopped && <span>stopped</span>}
         {stats && stats.perSecond > 0 && (
           <span>

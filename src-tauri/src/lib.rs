@@ -6,20 +6,29 @@
 //! - `store`: settings and chats, kept as plain files in `~/.kyanite-core`
 //! - `models`: which model files there are
 //! - `engine`: starts and stops llama.cpp's server for one of them
+//! - `usage`: how much memory the loaded model takes
+//! - `share`: lets other programs use the models, when switched on
+//! - `skills`: folders that tell a model how to do a kind of job
+//! - `work`: lets a model work in a folder, and undoes what it did
 //! - `speech`: turns what is said into text
 //! - `tools`: MCP servers, and using their tools
 //! - `kyanite`: tells the Kyanite app about the chats, while it is open
 //! - `server`: the local endpoint the window talks to
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tauri::{window::{Color, Effect, EffectsBuilder}, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 mod engine;
 mod kyanite;
 mod models;
 mod server;
+mod share;
+mod skills;
 pub mod speech;
 mod store;
 mod tools;
+mod usage;
+mod work;
 
 /// The room Windows takes for a shadow out of what the window shows: left, top, and both ways together.
 struct Edge {
@@ -27,6 +36,8 @@ struct Edge {
     top: i32,
     wide: u32,
     high: u32,
+    /// It is done once: a page loaded again asks again.
+    done: AtomicBool,
 }
 
 /// Puts the window in the middle of the whole screen, the logo's place as it opens. Only on a
@@ -53,7 +64,7 @@ fn settle(window: &WebviewWindow) -> tauri::Result<Edge> {
     window.set_shadow(false)?;
     window.set_size(size)?;
     middle(window)?;
-    Ok(Edge { left: inner.x - outer.x, top: inner.y - outer.y, wide: whole.width - within.width, high: whole.height - within.height })
+    Ok(Edge { left: inner.x - outer.x, top: inner.y - outer.y, wide: whole.width - within.width, high: whole.height - within.height, done: AtomicBool::new(false) })
 }
 
 /// Gives the window its frosted glass and its shadow, which it is made without so that it can
@@ -61,6 +72,9 @@ fn settle(window: &WebviewWindow) -> tauri::Result<Edge> {
 /// so what it shows keeps its size and place.
 #[tauri::command]
 fn dress(window: WebviewWindow, edge: tauri::State<Edge>) -> tauri::Result<()> {
+    if edge.done.swap(true, Relaxed) {
+        return Ok(());
+    }
     window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).color(Color(8, 24, 66, 64)).build())?;
     if window.is_maximized()? {
         return window.set_shadow(true);
@@ -84,7 +98,7 @@ pub fn run() {
                 server::serve(state).await;
             });
             let window = app.get_webview_window("main").expect("the window is in tauri.conf.json");
-            app.manage(settle(&window).unwrap_or(Edge { left: 0, top: 0, wide: 0, high: 0 }));
+            app.manage(settle(&window).unwrap_or(Edge { left: 0, top: 0, wide: 0, high: 0, done: AtomicBool::new(false) }));
             // The page shows its window itself, once it has something to show. Should it never manage to, better a broken window than none.
             let app = app.handle().clone();
             std::thread::spawn(move || {
@@ -97,9 +111,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Kyanite Core could not open its window")
-        .run(move |_, event| {
+        .run(move |app, event| {
+            // The app is its main window: chats in windows of their own go with it.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+                if label == "main" {
+                    app.exit(0);
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 on_exit.engine.stop();
+                on_exit.bench.end();
                 let bye = async { tokio::time::timeout(std::time::Duration::from_secs(1), on_exit.kyanite.all_ended()).await };
                 let _ = tauri::async_runtime::block_on(bye);
             }

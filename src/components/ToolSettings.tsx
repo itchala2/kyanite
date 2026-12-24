@@ -11,7 +11,7 @@ const RULES: [Rule, string][] = [
   ["off", "Off"],
 ];
 
-export function ToolSettings({ settings, states, kyanite, change }: { settings: Settings; states: Record<string, ServerState>; kyanite: boolean; change: Change }) {
+export function ToolSettings({ settings, states, change }: { settings: Settings; states: Record<string, ServerState>; change: Change }) {
   const [text, setText] = useState("");
   const [bad, setBad] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -39,11 +39,6 @@ export function ToolSettings({ settings, states, kyanite, change }: { settings: 
   return (
     <>
       <p className="lead">Tools let a model do things: search the web, read files, work in another app. They come from MCP servers. Any works here, except ones that make you sign in on a web page.</p>
-      <div className="card">
-        <Row title="Show my chats in Kyanite" about={`While the Kyanite app is open on this PC, it sees what you ask, which tools are used and the answers. Not the reasoning. It is ${kyanite ? "open" : "not open"} now.`}>
-          <Switch label="Show my chats in Kyanite" on={settings.kyanite} onChange={(on) => change({ kyanite: on })} />
-        </Row>
-      </div>
       <div className="card">
         <Row wide title="Add a server" about="Paste its setup text, its web address, or the command that starts it.">
           <textarea className="mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={'npx -y some-mcp-server\n\nor  { "mcpServers": { ... } }'} aria-label="Setup text, address or command" spellCheck={false} />

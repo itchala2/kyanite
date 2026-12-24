@@ -165,16 +165,8 @@ async fn connect(server: &Server, handler: Handler, log: &Log) -> Result<(Runnin
     command.creation_flags(0x0800_0000); // no console window
     let mut child = command.spawn().map_err(|e| format!("It could not be started: {e}"))?;
     #[cfg(windows)]
-    let job = {
-        // npx runs the real server as a child of a child: all of it ends with the job.
-        let mut limits = win32job::ExtendedLimitInfo::new();
-        limits.limit_kill_on_job_close();
-        let job = win32job::Job::create_with_limit_info(&limits).ok();
-        if let (Some(job), Some(handle)) = (&job, child.raw_handle()) {
-            let _ = job.assign_process(handle as isize);
-        }
-        job
-    };
+    // npx runs the real server as a child of a child: all of it ends with the job.
+    let job = crate::engine::job_for(&child);
     let noise = tokio::spawn(crate::engine::keep(log.clone(), child.stderr.take().unwrap()));
     let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let program = Program { child, #[cfg(windows)] _job: job };

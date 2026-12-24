@@ -1,40 +1,86 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
-import { api, HERE, type Model, type Overview, type ServerState, type Settings, type Tuning } from "../lib/api";
+import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning } from "../lib/api";
 import { usePref } from "../lib/prefs";
+import { MODES } from "../lib/work";
+import type { ListActions } from "./ChatList";
 import { effortName } from "./Effort";
-import { Area, Field, Picks, Row, Switch, whole } from "./Fields";
+import { Advanced, Area, Field, Picks, Row, Switch, whole } from "./Fields";
+import { Icon } from "./Icons";
+import { LoadedModel, Loras } from "./LoadedModel";
 import { Logo } from "./Logo";
+import { ShareSettings } from "./ShareSettings";
+import { SkillSettings } from "./SkillSettings";
+import { StorageSettings } from "./StorageSettings";
 import { ToolSettings } from "./ToolSettings";
 
-export type Tab = "chats" | "models" | "tools" | "places" | "prompts" | "look" | "speech" | "keys" | "about";
+export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "kyanite" | "models" | "defaults" | "places" | "api" | "about" | "storage";
 /** The words beside each name are what searching finds it by. */
-const TABS: { id: Tab; name: string; words: string }[] = [
-  { id: "chats", name: "New chats", words: "instructions system prompt reasoning effort thinking temperature reply limit enter send paste default" },
-  { id: "models", name: "Models", words: "folder gguf memory context graphics card gpu layers sleep idle unload options engine" },
-  { id: "tools", name: "Tools", words: "mcp server plugin connector web search kyanite feed agents allow ask permission command key" },
-  { id: "places", name: "Other places", words: "remote server address key api blade linux computer ollama cloud provider" },
-  { id: "prompts", name: "Saved prompts", words: "text reuse template" },
-  { id: "look", name: "Appearance", words: "colour color opal theme logo startup animation motion glass solid size zoom" },
-  { id: "speech", name: "Talking", words: "speech voice microphone mic dictate listen audio" },
-  { id: "keys", name: "Shortcuts", words: "keyboard keys" },
-  { id: "about", name: "Engine and files", words: "llama.cpp version log folder data problem about" },
+const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }[] = [
+  {
+    name: "App",
+    tabs: [
+      { id: "look", name: "Appearance", words: "colour color opal theme logo startup animation motion glass solid size zoom" },
+      { id: "keys", name: "Shortcuts", words: "keyboard keys" },
+    ],
+  },
+  {
+    name: "Chat",
+    tabs: [
+      { id: "chats", name: "New chats", words: "instructions system prompt reasoning effort thinking temperature reply limit enter send paste default" },
+      { id: "presets", name: "Presets", words: "setup switch model instructions tools profile" },
+      { id: "prompts", name: "Saved prompts", words: "text reuse template" },
+      { id: "speech", name: "Talking", words: "speech voice microphone mic dictate listen audio" },
+    ],
+  },
+  {
+    name: "Abilities",
+    tabs: [
+      { id: "tools", name: "Tools", words: "mcp server plugin connector web search allow ask permission command key" },
+      { id: "skills", name: "Skills", words: "skill.md instructions claude codex chatgpt gemini slash import copy" },
+      { id: "work", name: "Working in folders", words: "agent agentic files folder project code edit run command terminal undo permission ask turns" },
+      { id: "kyanite", name: "Kyanite", words: "feed agents show connect" },
+    ],
+  },
+  {
+    name: "Models",
+    tabs: [
+      { id: "models", name: "My models", words: "folder gguf memory context graphics card gpu vram ram layers loaded unload lora add-on options" },
+      { id: "defaults", name: "Model defaults", words: "chat memory context sleep idle free graphics card" },
+      { id: "places", name: "Other places", words: "remote server address key api blade linux computer ollama cloud provider" },
+      { id: "api", name: "Local model API", words: "server openai anthropic port key cors network log share programs" },
+    ],
+  },
+  {
+    name: "System",
+    tabs: [
+      { id: "about", name: "Engine", words: "llama.cpp version log problem about" },
+      { id: "storage", name: "Storage", words: "archive archived chats delete export save files folder data size room undo" },
+    ],
+  },
 ];
-const UNTUNED: Tuning = { context: null, gpu_layers: null, small_memory: false, extra: "" };
+const UNTUNED: Tuning = { context: null, gpu_layers: null, small_memory: false, extra: "", loras: [] };
 const fresh = () => `p-${Date.now().toString(36)}`;
 
 export function SettingsPage({
   settings,
   models,
+  loras,
+  shelves,
   servers,
   overview,
   tab,
   onTab,
   onChange,
   onClose,
+  act,
+  onSkills,
+  onLines,
 }: {
   settings: Settings | null;
   models: Model[];
+  loras: Lora[];
+  shelves: Shelf[];
   servers: Record<string, ServerState>;
   overview: Overview | null;
   tab: Tab;
@@ -42,6 +88,10 @@ export function SettingsPage({
   /** Says what was wrong, or null when it was kept. */
   onChange: (part: Partial<Settings>) => Promise<string | null>;
   onClose: () => void;
+  /** What can be done to a chat. */
+  act: ListActions;
+  onSkills: () => void;
+  onLines: () => void;
 }) {
   const [find, setFind] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -54,12 +104,21 @@ export function SettingsPage({
   useEffect(() => setProblem(null), [tab]);
   const change = (part: Partial<Settings>) => onChange(part).then((why) => (setProblem(why), why === null));
   const words = find.trim().toLowerCase();
-  const shown = TABS.filter((t) => !words || t.name.toLowerCase().includes(words) || t.words.includes(words));
+  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => !words || t.name.toLowerCase().includes(words) || t.words.includes(words)) })).filter((g) => g.tabs.length);
+  const shown = groups.flatMap((g) => g.tabs);
   const at = shown.find((t) => t.id === tab) ?? shown[0];
+  const here = models.filter((m) => m.place === HERE);
   const page: Record<Tab, () => ReactNode> = {
     chats: () => <NewChats settings={settings!} change={change} />,
-    models: () => <Models settings={settings!} models={models.filter((m) => m.place === HERE)} change={change} onProblem={setProblem} />,
-    tools: () => <ToolSettings settings={settings!} states={servers} kyanite={!!overview?.kyanite} change={change} />,
+    presets: () => <PresetList settings={settings!} models={models} servers={settings!.servers} shelves={shelves} change={change} />,
+    models: () => <Models settings={settings!} overview={overview} models={here} loras={loras} change={change} onProblem={setProblem} />,
+    defaults: () => <Defaults settings={settings!} change={change} />,
+    tools: () => <ToolSettings settings={settings!} states={servers} change={change} />,
+    skills: () => <SkillSettings settings={settings!} shelves={shelves} change={change} onChanged={onSkills} onProblem={setProblem} />,
+    work: () => <Working settings={settings!} change={change} />,
+    kyanite: () => <Kyanite settings={settings!} open={!!overview?.kyanite} change={change} />,
+    api: () => <ShareSettings settings={settings!} change={change} onProblem={setProblem} />,
+    storage: () => <StorageSettings home={overview?.home ?? ""} act={act} onLines={onLines} onProblem={setProblem} />,
     places: () => <Places settings={settings!} change={change} />,
     prompts: () => <Prompts settings={settings!} change={change} />,
     look: () => <Look />,
@@ -71,10 +130,16 @@ export function SettingsPage({
     <div className="settings-page">
       <nav>
         <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
-        {shown.map((t) => (
-          <button key={t.id} className={t === at ? "is-on" : ""} onClick={() => onTab(t.id)}>
-            {t.name}
-          </button>
+        {groups.map((g) => (
+          <div key={g.name} role="group" aria-label={g.name}>
+            <h3>{g.name}</h3>
+            {g.tabs.map((t) => (
+              <button key={t.id} className={t === at ? "is-on" : ""} onClick={() => onTab(t.id)}>
+                <Icon of={t.id} />
+                {t.name}
+              </button>
+            ))}
+          </div>
         ))}
         {!at && <p className="muted">Nothing by that name.</p>}
       </nav>
@@ -130,31 +195,9 @@ function NewChats({ settings, change }: { settings: Settings; change: Change }) 
   );
 }
 
-function Models({ settings, models, change, onProblem }: { settings: Settings; models: Model[]; change: Change; onProblem: (why: string) => void }) {
-  const tune = (id: string, part: Partial<Tuning>) => change({ tuning: { ...settings.tuning, [id]: { ...(settings.tuning[id] ?? UNTUNED), ...part } } });
+function Defaults({ settings, change }: { settings: Settings; change: Change }) {
   return (
     <>
-      <div className="card">
-        <Row wide title="Model folders" about="Every .gguf file in them is a model. Removing a folder here deletes nothing.">
-          {settings.model_folders.map((folder) => (
-            <div key={folder} className="row">
-              <code>{folder}</code>
-              <button onClick={() => change({ model_folders: settings.model_folders.filter((f) => f !== folder) })}>Remove</button>
-            </div>
-          ))}
-          <button
-            className="button"
-            onClick={() =>
-              api.pick().then(
-                ({ path }) => void (path && !settings.model_folders.includes(path) && change({ model_folders: [...settings.model_folders, path] })),
-                (e: Error) => onProblem(e.message),
-              )
-            }
-          >
-            + Add a folder
-          </button>
-        </Row>
-      </div>
       <div className="card">
         <Row title="Chat memory" about="How many tokens a model remembers, unless it has its own setting below. More uses more of the graphics card.">
           <Field value={settings.context.toString()} aria-label="Chat memory in tokens" onSave={(v) => change({ context: Math.max(512, whole(v) ?? settings.context) })} />
@@ -172,6 +215,120 @@ function Models({ settings, models, change, onProblem }: { settings: Settings; m
           />
         </Row>
       </div>
+    </>
+  );
+}
+
+function PresetList({ settings, models, servers, shelves, change }: { settings: Settings; models: Model[]; servers: Settings["servers"]; shelves: Shelf[]; change: Change }) {
+  const set = (id: string, part: Partial<Preset>) => change({ presets: settings.presets.map((p) => (p.id === id ? { ...p, ...part } : p)) });
+  const names = (ids: string[], from: { id: string; name: string }[]) => ids.map((id) => from.find((f) => f.id === id)?.name).filter(Boolean).join(", ");
+  return (
+    <>
+      <p className="lead">A preset keeps a model, instructions, tools, skills, reasoning and the finer controls together. Set up a chat the way you like, then save it under Presets at the top of the chat.</p>
+      {settings.presets.map((p) => (
+        <details key={p.id} className="card">
+          <summary>{p.name}</summary>
+          <Row title="Name">
+            <Field value={p.name} aria-label="Name of the preset" onSave={(name) => name.trim() && set(p.id, { name: name.trim() })} />
+          </Row>
+          <Row title="Model">
+            <select value={p.model ?? ""} onChange={(e) => set(p.id, { model: e.target.value || null })} aria-label={`Model of ${p.name}`}>
+              <option value="">Leave as it is</option>
+              {p.model && !models.some((m) => `${m.place}::${m.id}` === p.model) && <option value={p.model}>Not here now</option>}
+              {models.map((m) => (
+                <option key={`${m.place}::${m.id}`} value={`${m.place}::${m.id}`}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row wide title="Instructions">
+            <Area rows={4} value={p.system} aria-label={`Instructions of ${p.name}`} onSave={(system) => set(p.id, { system })} />
+          </Row>
+          <Row title="Also" about={[`Reasoning: ${effortName(p.effort)}`, p.temperature !== null && `temperature ${p.temperature}`, p.tools.length > 0 && `tools: ${names(p.tools, servers)}`, p.skills.length > 0 && `skills: ${names(p.skills, shelves.flatMap((s) => s.skills))}`].filter(Boolean).join(" · ")} />
+          <button className="button" onClick={() => change({ presets: settings.presets.filter((q) => q.id !== p.id) })}>
+            Remove
+          </button>
+        </details>
+      ))}
+      {!settings.presets.length && <p className="muted">None yet.</p>}
+    </>
+  );
+}
+
+function Working({ settings, change }: { settings: Settings; change: Change }) {
+  const { work } = settings;
+  const set = (part: Partial<Settings["work"]>) => change({ work: { ...work, ...part } });
+  return (
+    <>
+      <p className="lead">Give a chat a folder, with Folder under where you type, and the model can work in it: read and change files, run commands, see what goes wrong and fix it. Each change shows in the chat and can be undone there.</p>
+      <div className="card">
+        <Row wide title="How freely" about="What a chat starts with when you give it a folder. It can be changed in each chat.">
+          <Picks value={work.mode} options={MODES.map((m) => [m.id, m.name])} onPick={(mode) => set({ mode })} />
+          <p>{MODES.find((m) => m.id === work.mode)?.about}</p>
+        </Row>
+      </div>
+      {work.recent.length > 0 && (
+        <div className="card">
+          <Row wide title="Folders used before" about="Taking one off this list does nothing to the folder.">
+            {work.recent.map((folder) => (
+              <div key={folder} className="row">
+                <code>{folder}</code>
+                <button onClick={() => set({ recent: work.recent.filter((f) => f !== folder) })}>Remove</button>
+              </div>
+            ))}
+          </Row>
+        </div>
+      )}
+      <Advanced>
+        <Row title="Turns in a row" about="After using tools this many times without finishing, the model stops and waits for you.">
+          <Field value={String(work.turns)} aria-label="Turns in a row" onSave={(v) => whole(v) && set({ turns: whole(v)! })} />
+        </Row>
+        <Row title="Time for a command" about="In seconds. After that it is ended, unless the model asked for longer or left it running on purpose.">
+          <Field value={String(work.patience)} aria-label="Time for a command" onSave={(v) => whole(v) && set({ patience: whole(v)! })} />
+        </Row>
+      </Advanced>
+      <p className="muted">File tools cannot leave the folder. A command can do whatever you can do on this PC, which is why it asks. What a command changes is kept for undoing too, except in folders like node_modules, for files over 5 MB, and for what a command left running changes later.</p>
+    </>
+  );
+}
+
+function Kyanite({ settings, open, change }: { settings: Settings; open: boolean; change: Change }) {
+  return (
+    <div className="card">
+      <Row title="Show my chats in Kyanite" about={`While the Kyanite app is open on this PC, it sees what you ask, which tools are used and the answers. Not the reasoning. It is ${open ? "open" : "not open"} now.`}>
+        <Switch label="Show my chats in Kyanite" on={settings.kyanite} onChange={(on) => change({ kyanite: on })} />
+      </Row>
+    </div>
+  );
+}
+
+function Models({ settings, overview, models, loras, change, onProblem }: { settings: Settings; overview: Overview | null; models: Model[]; loras: Lora[]; change: Change; onProblem: (why: string) => void }) {
+  const tune = (id: string, part: Partial<Tuning>) => change({ tuning: { ...settings.tuning, [id]: { ...(settings.tuning[id] ?? UNTUNED), ...part } } });
+  return (
+    <>
+      <LoadedModel overview={overview} models={models} onProblem={onProblem} />
+      <div className="card">
+        <Row wide title="Model folders" about="Every .gguf file in them is a model. Removing a folder here deletes nothing.">
+          {settings.model_folders.map((folder) => (
+            <div key={folder} className="row">
+              <code>{folder}</code>
+              <button onClick={() => change({ model_folders: settings.model_folders.filter((f) => f !== folder) })}>Remove</button>
+            </div>
+          ))}
+          <button
+            className="button"
+            onClick={() =>
+              api.pick("Choose a folder with models in it").then(
+                ({ path }) => void (path && !settings.model_folders.includes(path) && change({ model_folders: [...settings.model_folders, path] })),
+                (e: Error) => onProblem(e.message),
+              )
+            }
+          >
+            + Add a folder
+          </button>
+        </Row>
+      </div>
       <h3>Each model</h3>
       {models.length === 0 && <p className="muted">No models found in those folders yet.</p>}
       {models.map((m) => {
@@ -185,16 +342,20 @@ function Models({ settings, models, change, onProblem }: { settings: Settings; m
             <Row title="Smaller chat memory" about="Halves what the memory takes on the graphics card, for a little less exactness.">
               <Switch label="Smaller chat memory" on={t.small_memory} onChange={(small_memory) => tune(m.id, { small_memory })} />
             </Row>
-            <Row title="Layers on the graphics card" about="Empty puts on as many as fit.">
-              <Field value={t.gpu_layers?.toString() ?? ""} placeholder="auto" aria-label={`Layers of ${m.name}`} onSave={(v) => (!v.trim() || whole(v) !== null) && tune(m.id, { gpu_layers: whole(v) })} />
-            </Row>
-            <Row wide title="Extra options" about="Any other llama-server option, as you would type it.">
-              <Field value={t.extra} placeholder="--n-cpu-moe 20" aria-label={`Extra options of ${m.name}`} onSave={(v) => tune(m.id, { extra: v.trim() })} />
-            </Row>
+            <Loras model={m} loras={loras} chosen={t.loras} onChange={(chosen) => tune(m.id, { loras: chosen })} />
+            <details className="tool-more">
+              <summary>Advanced</summary>
+              <Row title="Layers on the graphics card" about="Empty puts on as many as fit.">
+                <Field value={t.gpu_layers?.toString() ?? ""} placeholder="auto" aria-label={`Layers of ${m.name}`} onSave={(v) => (!v.trim() || whole(v) !== null) && tune(m.id, { gpu_layers: whole(v) })} />
+              </Row>
+              <Row wide title="Extra options" about="Any other llama-server option, as you would type it.">
+                <Field value={t.extra} placeholder="--n-cpu-moe 20" aria-label={`Extra options of ${m.name}`} onSave={(v) => tune(m.id, { extra: v.trim() })} />
+              </Row>
+            </details>
           </details>
         );
       })}
-      <p className="muted">A change is used the next time you say something to that model. It is loaded again first.</p>
+      <p className="muted">A change here is used the next time you say something to that model. It is loaded again first.</p>
     </>
   );
 }
@@ -416,13 +577,6 @@ function About({ settings, overview, change, onProblem }: { settings: Settings; 
           </button>
         </Row>
         {log && <pre className="log">{log.length ? log.join("\n") : "Nothing yet."}</pre>}
-      </div>
-      <div className="card">
-        <Row title="Your files" about={<>Chats, settings and the engine are kept in <code>{overview?.home}</code></>}>
-          <button className="button" onClick={() => api.openFolder().catch((e: Error) => onProblem(e.message))}>
-            Open folder
-          </button>
-        </Row>
       </div>
     </>
   );

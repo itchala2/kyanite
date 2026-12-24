@@ -1,6 +1,7 @@
 // The window's line to its own local endpoint (src-tauri/src/server.rs).
 
 import { asOffered, type Offered } from "./tools";
+import { workWords } from "./work";
 
 const URL = "http://127.0.0.1:47700/api";
 
@@ -15,6 +16,127 @@ export interface Model {
   size?: number;
   /** null: it is not known whether it can see pictures. */
   vision: boolean | null;
+  /** What its file says it is made like. Empty, or left out, when that is not known. */
+  family?: string;
+}
+
+/** An add-on for a model. */
+export interface Lora {
+  path: string;
+  name: string;
+  size: number;
+  family: string;
+  /** The model it was made for, when its file says. */
+  base: string;
+}
+
+export interface Models {
+  models: Model[];
+  loras: Lora[];
+  offline: string[];
+}
+
+/** How much memory the loaded model takes, in bytes. null: Windows does not say. */
+export interface Loaded {
+  cards: string[];
+  total: number;
+  /** Of the graphics card's own memory: this model's part, and everything on it. */
+  card: number | null;
+  all: number | null;
+  /** Ordinary memory the card has had to borrow. */
+  lent: number | null;
+  ram: number | null;
+}
+
+export interface Skill {
+  /** The folder it is in. */
+  id: string;
+  name: string;
+  about: string;
+  files: string[];
+  scripts: boolean;
+  foreign: boolean;
+  by_hand: boolean;
+}
+
+export interface Shelf {
+  path: string;
+  label: string;
+  own: boolean;
+  added: boolean;
+  on: boolean;
+  skills: Skill[];
+}
+
+/** A skill as it was when a model was given it. */
+export interface Given {
+  id: string;
+  name: string;
+  text: string;
+  files: string[];
+}
+
+/** The folder a chat works in. */
+export interface Work {
+  folder: string;
+  /** "ask" before changes and commands, "edits" goes ahead with changes, "all" with everything. */
+  mode: Mode;
+  /** Commands that need no asking any more. */
+  allowed: string[];
+  notes?: { file: string; text: string } | null;
+  top?: string[];
+  system?: string;
+}
+export type Mode = "ask" | "edits" | "all";
+
+/** What a change did to each file. `text` is left out for a file that is not text. */
+export interface Shown {
+  files: { path: string; before: Side | null; after: Side | null }[];
+  more: number;
+  missed: string[];
+  undone: boolean;
+}
+type Side = { text?: string; bytes?: number };
+
+export interface Format {
+  kind: "json" | "schema" | "grammar";
+  text: string;
+}
+
+/** A whole setup to switch a chat to. */
+export interface Preset {
+  id: string;
+  name: string;
+  /** `place::id`, or null to leave the model as it is. */
+  model: string | null;
+  system: string;
+  effort: string;
+  temperature: number | null;
+  maxTokens: number | null;
+  sampling: Sampling;
+  stop: string[];
+  format: Format | null;
+  tools: string[];
+  /** Skills that stay on, by id. */
+  skills: string[];
+}
+
+export interface Share {
+  on: boolean;
+  port: number;
+  key: string;
+  load: boolean;
+  sites: string[];
+  network: boolean;
+  detailed: boolean;
+  hide: boolean;
+}
+
+export interface Door {
+  address: string | null;
+  network: string | null;
+  problem: string | null;
+  log: { at: number; method: string; path: string; model: string; status: number; ms: number; sent: number; asked?: string; answer?: string }[];
 }
 
 export interface EngineStatus {
@@ -47,6 +169,8 @@ export interface Overview {
   /** The Kyanite app is open on this PC. */
   kyanite: boolean;
   speech: { installed: boolean; folder: string };
+  /** Commands models left running. */
+  running: { id: string; chat: string; command: string }[];
 }
 
 /** An MCP server: a program to start, or an address. */
@@ -92,6 +216,7 @@ export interface Tuning {
   gpu_layers: number | null;
   small_memory: boolean;
   extra: string;
+  loras: { path: string; strength: number }[];
 }
 
 export interface Prompt {
@@ -110,6 +235,10 @@ export interface Settings {
   defaults: { system: string; effort: string; temperature: number | null; max_tokens: number | null };
   prompts: Prompt[];
   servers: Server[];
+  skills: { linked: string[]; off: string[]; auto: boolean };
+  presets: Preset[];
+  share: Share;
+  work: { mode: Mode; recent: string[]; turns: number; patience: number };
   /** Keeps the speech model loaded for as long as the app is open. */
   speech_keep: boolean;
   /** Shows the chats in the Kyanite app while that is open. */
@@ -133,6 +262,15 @@ export interface Sampling {
   min_p: number | null;
   repeat_penalty: number | null;
   seed: number | null;
+  repeat_last_n: number | null;
+  presence_penalty: number | null;
+  frequency_penalty: number | null;
+  dry_multiplier: number | null;
+  dry_allowed_length: number | null;
+  dry_penalty_last_n: number | null;
+  xtc_probability: number | null;
+  xtc_threshold: number | null;
+  typical_p: number | null;
 }
 
 /** One use of a tool. */
@@ -148,6 +286,13 @@ export interface Call {
   state: "waiting" | "asking" | "running" | "done" | "failed" | "refused" | "stopped";
   result?: string;
   images?: string[];
+  /** How many files it changed, which can be undone. */
+  files?: number;
+  undone?: boolean;
+  /** The folder has too many files for all it did to be known. */
+  partial?: boolean;
+  /** Said long ago, and no longer sent, to make room. */
+  dropped?: boolean;
 }
 
 /** What a model wrote before it turned to tools, and the tools. */
@@ -179,6 +324,8 @@ export interface Message extends Take {
   files?: Attachment[];
   /** From before there were files: data URLs. */
   images?: string[];
+  /** The skills you picked for this message. */
+  skills?: Given[];
   /** What the Kyanite app had to say to the model along with your words. */
   kyanite?: string;
   /** Every reply given to the same question, when it was asked again. `at` is the one shown. */
@@ -192,6 +339,10 @@ export interface Chat {
   created: number;
   updated: number;
   pinned?: boolean;
+  /** Kept, but not in the list. */
+  archived?: boolean;
+  /** Made out of another chat, and still by its name: the next thing said gives it its own. */
+  unnamed?: boolean;
   messages: Message[];
   system: string;
   temperature: number | null;
@@ -201,6 +352,13 @@ export interface Chat {
   sampling: Sampling;
   /** The tool servers this chat has on, by id. */
   tools: string[];
+  /** Words that end a reply. */
+  stop: string[];
+  /** The shape every reply has to have. */
+  format: Format | null;
+  /** Skills that are on for the whole chat. */
+  skills: Given[];
+  work: Work | null;
   /** What was said before message `upTo` is sent as this summary, to make room. Nothing is deleted. */
   condensed?: { upTo: number; summary: string };
 }
@@ -210,6 +368,10 @@ export interface ChatLine {
   title: string;
   updated: number;
   pinned: boolean;
+  archived: boolean;
+  /** The folder it works in. */
+  folder: string | null;
+  size: number;
 }
 
 export interface Count {
@@ -242,12 +404,34 @@ export const api = {
   /** Passes on what happens in a chat to the Kyanite app, if that is open. `context`: what it wants the model to know. */
   tellKyanite: (event: Record<string, unknown>) => call<{ context: string | null }>("/kyanite", event),
   overview: () => call<Overview>("/state"),
-  models: () => call<{ models: Model[]; offline: string[] }>("/models"),
-  modelsHere: () => call<{ models: Model[]; offline: string[] }>("/models/here"),
+  models: () => call<Models>("/models"),
+  modelsHere: () => call<Models>("/models/here"),
+  loaded: () => call<Loaded>("/loaded"),
+  skills: () => call<Shelf[]>("/skills"),
+  skillText: (id: string, whole = false) => call<{ text: string }>("/skills/text", { id, whole }),
+  skillFile: (id: string, file: string) => call<{ text: string }>("/skills/file", { id, file }),
+  saveSkill: (skill: { id?: string; name: string; about: string; text: string }) => call<{ id: string }>("/skills/save", skill),
+  copySkill: (from: string) => call<{ count: number }>("/skills/copy", { from }),
+  removeSkill: (id: string) => call("/skills/remove", { id }),
+  work: (what: { chat: string; call: string; folder: string; tool: string; args: unknown; room: number }, signal: AbortSignal) =>
+    call<{ text: string; images: string[]; failed: boolean; files?: number; partial?: boolean }>("/work/call", what, "POST", signal),
+  aboutFolder: (folder: string) => call<Pick<Work, "folder" | "notes" | "top" | "system">>("/work/about", { folder }),
+  previewWork: (folder: string, tool: string, args: unknown) => call<Shown>("/work/preview", { folder, tool, args }),
+  changed: (chat: string, id: string) => call<Shown>("/work/change", { chat, call: id }),
+  undo: (chat: string, id: string, back: boolean, anyway = false) => call<{ done: boolean; since?: string[] }>("/work/undo", { chat, call: id, back, anyway }),
+  stopCommand: (chat: string, id: string) => call("/work/stop", { chat, id }),
+  share: () => call<Door>("/share"),
+  clearShareLog: () => call("/share/clear", {}),
+  newKey: () => call<{ key: string }>("/share/key", {}),
+  sent: (chat: string) => call<{ asked: unknown; text: string | null }>(`/sent/${chat}`),
+  storage: () => call<Record<"chats" | "undo" | "engine" | "speech" | "skills" | "models", number>>("/storage"),
+  clearUndo: () => call("/storage/clear-undo", {}),
+  exportMany: (files: { name: string; text: string }[]) => call<{ saved: number }>("/export-many", { files }),
   log: () => call<string[]>("/log"),
   settings: () => call<Settings>("/settings"),
-  saveSettings: (settings: Settings) => call<Settings>("/settings", settings),
-  pick: () => call<{ path: string | null }>("/pick", {}),
+  /** Changes the parts given and leaves the rest. */
+  saveSettings: (settings: Partial<Settings>) => call<Settings>("/settings", settings),
+  pick: (title: string) => call<{ path: string | null }>("/pick", { title }),
   load: (model: string) => call("/load", { model }),
   unload: () => call("/unload", {}),
   chats: (find = "") => call<ChatLine[]>(`/chats?find=${encodeURIComponent(find)}`),
@@ -259,7 +443,7 @@ export const api = {
   callTool: (server: string, tool: string, args: unknown, signal: AbortSignal) => call<{ text: string; images: string[]; failed: boolean }>("/tools/call", { server, tool, args }, "POST", signal),
   answerNow: (id: string) => call<{ done: boolean }>("/answer-now", { id }),
   export: (name: string, text: string) => call<{ saved: boolean }>("/export", { name, text }),
-  openFolder: () => call("/open-folder", {}),
+  openFolder: (what: "" | "logs" | "skills" | "chats" = "") => call("/open-folder", { what }),
   chat: (id: string) => call<Chat>(`/chats/${id}`),
   saveChat: (chat: Chat) => call(`/chats/${chat.id}`, chat, "PUT"),
   removeChat: (id: string) => call(`/chats/${id}`, undefined, "DELETE"),
@@ -282,22 +466,55 @@ export function apart(text: string): { thinking: string; answer: string } {
 export function wording(message: Message): string {
   const files = (message.files ?? []).filter((f) => f.kind === "text").map((f) => `<file name="${f.name.replace(/"/g, "'")}">\n${f.data}\n</file>`);
   const told = message.kyanite && `<from_kyanite>\n${message.kyanite}\n</from_kyanite>`;
-  return [...files, message.text, told].filter(Boolean).join("\n\n");
+  return [...files, ...(message.skills ?? []).map(skillWords), message.text, told].filter(Boolean).join("\n\n");
 }
 
+/** A skill as a model reads it. */
+export const skillWords = (skill: Given) =>
+  `<skill name="${skill.name.replace(/"/g, "'")}" folder="${skill.id}">\nThe user wants you to follow these instructions.\n\n${skill.text}${skill.files.length ? `\n\nFiles that come with it, to be read with read_skill_file when you need them: ${skill.files.slice(0, 60).join(", ")}` : ""}\n</skill>`;
+
 export const standing = (chat: Chat) =>
-  [chat.system.trim(), chat.condensed && `Summary of the conversation before this point:\n${chat.condensed.summary}`].filter(Boolean).join("\n\n");
+  [chat.system.trim(), chat.work && workWords(chat.work), ...chat.skills.map(skillWords), chat.condensed && `Summary of the conversation before this point:\n${chat.condensed.summary}`].filter(Boolean).join("\n\n");
 
 /** What a tool said, cut down to what the model has room for. All of it stays in the chat. */
 export function resultFor(call: Call, room: number): string {
   if (call.state === "refused") return "The user did not allow this. Do not try it again. Carry on without it, or ask them.";
   if (call.result === undefined) return "This was stopped before it was done.";
-  const said = call.result || (call.images?.length ? "Done. The picture follows." : "Done. It said nothing.");
+  if (call.dropped) return "[Left out to save room. Use the tool again if you still need this.]";
+  const said = (call.undone ? "[The user has undone this change since.]\n" : "") + (call.result || (call.images?.length ? "Done. The picture follows." : "Done. It said nothing."));
   return said.length > room ? `${said.slice(0, room)}\n[${(said.length - room).toLocaleString()} more letters were left out]` : said;
 }
 
 /** How many letters of one tool's result are sent: about a quarter of what the model can take. */
 export const roomFor = (size: number | null) => (size ? Math.max(2000, size) : 24000);
+
+/** What a tool was given, with the long parts cut out of what is no longer sent. */
+function givenTo(call: Call): string {
+  if (!sound(call.args)) return "{}";
+  if (!call.dropped || call.args.length < 1500) return call.args || "{}";
+  const args = Object.entries(JSON.parse(call.args)).map(([name, value]) => [name, typeof value === "string" && value.length > 400 ? `${value.slice(0, 200)}\n[the rest is left out here to save room]` : value]);
+  return JSON.stringify(Object.fromEntries(args));
+}
+
+/** About how many tokens a chat takes. A picture counts for a set amount. */
+const takes = (chat: Chat, size: number) => JSON.stringify(asSent(chat, size, true)).replace(/data:[^"]+/g, "x".repeat(2800)).length / 3.4;
+
+/**
+ * A chat with the oldest of what its tools said left out, once the model's memory is nearly full.
+ * Then a good part at once, since each time the model has to read everything again.
+ */
+export function lighter(chat: Chat, size: number | null, besides = 0): Chat {
+  if (!size || takes(chat, size) + besides < size * 0.72) return chat;
+  let next = chat;
+  const all = chat.messages.flatMap((m, at) => (m.steps ?? []).flatMap((s) => s.calls.map((c) => ({ at, c })))).filter(({ c }) => !c.dropped && ((c.result?.length ?? 0) > 300 || c.args.length > 1500));
+  // The newest few are what it is working from.
+  const old = all.slice(0, -3).map(({ c }) => c.id);
+  while (old.length && takes(next, size) + besides > size * 0.45) {
+    const now = new Set(old.splice(0, Math.max(1, Math.ceil(old.length / 6))));
+    next = { ...next, messages: next.messages.map((m) => (m.steps ? { ...m, steps: m.steps.map((s) => ({ ...s, calls: s.calls.map((c) => (now.has(c.id) ? { ...c, dropped: true } : c)) })) } : m)) };
+  }
+  return next;
+}
 
 /** A chat as a model is sent it. `local`: to the engine here, which wants to see what was thought between tools. */
 export function asSent(chat: Chat, size: number | null = null, local = false): unknown[] {
@@ -309,11 +526,11 @@ export function asSent(chat: Chat, size: number | null = null, local = false): u
         role: "assistant",
         content: step.text,
         ...(local && step.thinking ? { reasoning_content: step.thinking } : {}),
-        tool_calls: step.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: sound(c.args) ? c.args || "{}" : "{}" } })),
+        tool_calls: step.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: givenTo(c) } })),
       });
       for (const c of step.calls) out.push({ role: "tool", tool_call_id: c.id, content: resultFor(c, roomFor(size)) });
       // Few models take pictures from a tool itself, but any that sees takes them from you.
-      const pictures = step.calls.flatMap((c) => c.images ?? []);
+      const pictures = step.calls.filter((c) => !c.dropped).flatMap((c) => c.images ?? []);
       if (pictures.length) out.push({ role: "user", content: [{ type: "text", text: "(What the tool gave back as a picture.)" }, ...pictures.map((url) => ({ type: "image_url", image_url: { url } }))] });
     }
     if (m.role === "assistant" && !m.text) continue;
@@ -343,6 +560,24 @@ export interface Wish {
   args: string;
 }
 
+/** The controls places elsewhere know too. The rest are llama.cpp's own. */
+const COMMON = ["top_p", "seed", "presence_penalty", "frequency_penalty"];
+
+/** The shape asked for, in the way the request says it. Throws when it cannot be read. */
+export function shape(format: Format | null, local: boolean): Record<string, unknown> {
+  if (!format) return {};
+  if (format.kind === "json") return { response_format: { type: "json_object" } };
+  if (!format.text.trim()) return {};
+  if (format.kind === "grammar") return local ? { grammar: format.text } : {};
+  let schema: unknown;
+  try {
+    schema = JSON.parse(format.text);
+  } catch {
+    throw new Error("The shape set for replies in Chat settings is not proper JSON, so it cannot be used.");
+  }
+  return { response_format: { type: "json_schema", json_schema: { name: "reply", strict: true, schema } } };
+}
+
 /** Sends a chat to a model and tells `on` how the reply stands each time more of it arrives. Gives back the tools it wants used, if any. */
 export async function ask(
   chat: Chat,
@@ -356,14 +591,18 @@ export async function ask(
     signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      chat: chat.id,
       place: model.place,
       model: model.id,
       messages: asSent(chat, size, model.place === HERE),
       ...(tools.length ? { tools: asOffered(tools) } : {}),
-      effort: chat.effort,
+      // The shape holds for its thinking too, which would then be all it says.
+      effort: chat.format ? "off" : chat.effort,
       ...(chat.temperature === null ? {} : { temperature: chat.temperature }),
       ...(chat.maxTokens === null ? {} : { max_tokens: chat.maxTokens }),
-      ...Object.fromEntries(Object.entries(chat.sampling).filter(([name, value]) => value !== null && (model.place === HERE || ["top_p", "seed"].includes(name)))),
+      ...Object.fromEntries(Object.entries(chat.sampling).filter(([name, value]) => value !== null && (model.place === HERE || COMMON.includes(name)))),
+      ...(chat.stop.length ? { stop: chat.stop } : {}),
+      ...shape(chat.format, model.place === HERE),
     }),
   });
   if (!answer.ok || !answer.body) throw new Error((await answer.json().catch(() => ({}))).error ?? "The model did not answer.");
@@ -438,5 +677,8 @@ export async function ask(
   }
   on({ reading: undefined });
   if (!finished) throw new Error("The model stopped in the middle of its reply.");
-  return wishes.filter((w) => w?.name).map((w) => ({ ...w, id: w.id || `call-${Math.random().toString(36).slice(2, 11)}` }));
+  return wishes.filter((w) => w?.name).map((w) => ({ ...w, id: w.id || callId() }));
 }
+
+/** Nine letters and numbers: some models take no other kind. */
+export const callId = () => Array.from({ length: 9 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(Math.random() * 36)]).join("");

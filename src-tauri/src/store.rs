@@ -27,6 +27,70 @@ pub struct Tuning {
     pub small_memory: bool,
     /// More llama-server flags, as typed.
     pub extra: String,
+    /// The add-ons (LoRAs) it is loaded with.
+    pub loras: Vec<Lora>,
+}
+
+/// A small file that changes how a model writes, and how strongly.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Lora {
+    pub path: String,
+    pub strength: f64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Skills {
+    /// Folders of other apps, or your own, whose skills are used where they are.
+    pub linked: Vec<String>,
+    /// Skills switched off, by the folder each is in.
+    pub off: Vec<String>,
+    /// Lets a model turn to a skill by itself.
+    pub auto: bool,
+}
+
+/// Lets other programs use the models here (share.rs).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Share {
+    pub on: bool,
+    pub port: u16,
+    pub key: String,
+    /// Loads the model a program asks for. Off, only the one already loaded is used.
+    pub load: bool,
+    /// Websites that may use it, or "*" for any.
+    pub sites: Vec<String>,
+    /// Lets other devices on the network reach it.
+    pub network: bool,
+    /// Keeps what was asked and answered in the log, and not only that it was.
+    pub detailed: bool,
+    /// Leaves the words out of a detailed log.
+    pub hide: bool,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Share { on: false, port: 47710, key: String::new(), load: true, sites: vec![], network: false, detailed: false, hide: true }
+    }
+}
+
+/// How models work in a folder on this PC (work.rs). The window gives `mode` its meaning.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Work {
+    /// What a chat starts with when it is given a folder: "ask", "edits" or "all".
+    pub mode: String,
+    pub recent: Vec<String>,
+    /// How many times in a row a model may turn to tools.
+    pub turns: u32,
+    /// Seconds a command may take unless the model asks for more.
+    pub patience: u64,
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Work { mode: "ask".into(), recent: vec![], turns: 60, patience: 120 }
+    }
 }
 
 /// What a new chat starts with. The window gives these their meaning.
@@ -88,6 +152,11 @@ pub struct Settings {
     pub defaults: Defaults,
     pub prompts: Vec<Prompt>,
     pub servers: Vec<Server>,
+    pub skills: Skills,
+    /// Whole setups to switch a chat to. The window gives them their meaning.
+    pub presets: Vec<Value>,
+    pub share: Share,
+    pub work: Work,
     /// Keeps the speech model loaded for as long as the app is open.
     pub speech_keep: bool,
     /// Shows the chats in the Kyanite app while that is open.
@@ -106,6 +175,10 @@ impl Default for Settings {
             defaults: Defaults::default(),
             prompts: vec![],
             servers: vec![],
+            skills: Skills::default(),
+            presets: vec![],
+            share: Share::default(),
+            work: Work::default(),
             speech_keep: false,
             kyanite: true,
         }
@@ -136,22 +209,50 @@ fn write(path: &Path, value: &Value) -> io::Result<()> {
 
 pub fn settings() -> Settings {
     let _ = fs::create_dir_all(root().join("models"));
-    let path = root().join("settings.json");
-    let Ok(text) = fs::read_to_string(&path) else { return Settings::default() };
-    serde_json::from_str(&text).unwrap_or_else(|_| {
+    read_settings(&root().join("settings.json")).unwrap_or_default()
+}
+
+/// Fails only when they are there but cannot be got at now, so nothing is saved over them.
+fn read_settings(path: &Path) -> io::Result<Settings> {
+    let mut tries = 0;
+    let bytes = loop {
+        match fs::read(path) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+            // Another program may be busy with it for a moment.
+            Err(_) if tries < 5 => tries += 1,
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    };
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(serde_json::from_slice(text).unwrap_or_else(|_| {
         // Unreadable, perhaps from being edited by hand: keep it to be looked at, never overwrite it.
-        let _ = fs::copy(&path, path.with_extension("json.broken"));
+        let _ = fs::copy(path, path.with_extension("json.broken"));
         Settings::default()
-    })
+    }))
+}
+
+/// Changes the parts of the settings given and leaves the rest as they are, so two windows do not undo each other.
+pub fn merged(part: &Value) -> Result<Settings, String> {
+    let mut now = json!(read_settings(&root().join("settings.json")).map_err(|e| format!("The settings could not be read just now, so nothing was changed: {e}"))?);
+    for (name, value) in part.as_object().ok_or("Settings should be an object.")? {
+        now[name] = value.clone();
+    }
+    serde_json::from_value(now).map_err(|e| e.to_string())
 }
 
 pub fn save_settings(settings: &Settings) -> io::Result<()> {
     write(&root().join("settings.json"), &json!(settings))
 }
 
+/// Whether an id can be the name of a file and nothing more.
+pub fn plain(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 fn chat_path(id: &str) -> Option<PathBuf> {
-    let plain = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    plain.then(|| root().join("chats").join(format!("{id}.json")))
+    plain(id).then(|| root().join("chats").join(format!("{id}.json")))
 }
 
 /// Whether a chat has these words in its name or in anything said.
@@ -167,9 +268,12 @@ pub fn chats(find: &str) -> Vec<Value> {
     let mut list: Vec<Value> = files
         .flatten()
         .filter(|file| file.path().extension().is_some_and(|e| e == "json"))
-        .filter_map(|file| serde_json::from_slice::<Value>(&fs::read(file.path()).ok()?).ok())
-        .filter(|chat| words.is_empty() || mentions(chat, &words))
-        .map(|chat| json!({ "id": chat["id"], "title": chat["title"], "updated": chat["updated"], "pinned": chat["pinned"] == true }))
+        .filter_map(|file| {
+            let bytes = fs::read(file.path()).ok()?;
+            Some((bytes.len(), serde_json::from_slice::<Value>(&bytes).ok()?))
+        })
+        .filter(|(_, chat)| words.is_empty() || mentions(chat, &words))
+        .map(|(size, chat)| json!({ "id": chat["id"], "title": chat["title"], "updated": chat["updated"], "pinned": chat["pinned"] == true, "archived": chat["archived"] == true, "folder": chat["work"]["folder"], "size": size }))
         .collect();
     list.sort_by_key(|chat| std::cmp::Reverse((chat["pinned"] == true, chat["updated"].as_i64().unwrap_or(0))));
     list
@@ -190,6 +294,20 @@ pub fn save_chat(id: &str, mut chat: Value) -> io::Result<()> {
 
 pub fn remove_chat(id: &str) -> io::Result<()> {
     fs::remove_file(chat_path(id).ok_or(io::ErrorKind::InvalidInput)?)
+}
+
+/// How much a folder and everything in it takes up.
+pub fn weight(folder: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(folder) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            // Links are not followed: what they lead to is not ours.
+            Ok(kind) if kind.is_dir() => weight(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
 }
 
 #[cfg(test)]

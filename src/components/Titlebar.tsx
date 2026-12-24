@@ -6,7 +6,7 @@ import { Logo } from "./Logo";
 export const IS_DESKTOP = "__TAURI_INTERNALS__" in window;
 
 /** Kyanite's own title bar: the window has no system one. */
-export function Titlebar() {
+export function Titlebar({ title = "Kyanite Core" }: { title?: string }) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -30,7 +30,7 @@ export function Titlebar() {
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-brand" data-tauri-drag-region>
         <Logo size={16} />
-        <span data-tauri-drag-region>Kyanite Core</span>
+        <span data-tauri-drag-region>{title}</span>
       </div>
       <div className="titlebar-buttons">
         <button aria-label="Minimize" onClick={() => appWindow.minimize()}>
