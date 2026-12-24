@@ -10,6 +10,8 @@
 
 </div>
 
+![Kyanite, ready for a new chat](docs/start.png)
+
 Kyanite runs AI models on your own PC. You can chat with them, or give them a folder and a job and let them work. It is free and open source, and needs no account.
 
 ## What it does
@@ -19,6 +21,8 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 - Takes pictures, PDFs, Office files, code and more. Whether a model can see pictures depends on the model.
 - Talk as well as type. Speech-to-text runs on your PC too, in English, and you can use a speech model of your own for other languages.
 - Shows how full the model's memory is, and can condense a long chat so it can go on.
+
+![Asking a model to say "I am alive", and it does](docs/chat.png)
 
 **Agents**
 - Pick a folder and a model can read, write and change files in it, and run commands.
@@ -30,6 +34,8 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 - Use your models from other programs through an API that works like OpenAI's and Anthropic's. It is off until you switch it on.
 - Connect to models on another computer or an online service, if you want to.
 - Presets, saved prompts, chats in their own windows, and colours to make it yours.
+
+![The Appearance settings, with nine colours named after crystals](docs/appearance.png)
 
 ## Getting started
 
@@ -52,7 +58,7 @@ Your chats, files and settings stay on your PC, in the `.kyanite-core` folder in
 
 ## Building it yourself
 
-You need [Node.js](https://nodejs.org), [Rust](https://rustup.rs) and Microsoft's C++ build tools.
+You need Windows, [Node.js](https://nodejs.org), [Rust](https://rustup.rs) and Microsoft's C++ build tools.
 
 ```
 npm install

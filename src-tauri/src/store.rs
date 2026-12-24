@@ -185,7 +185,7 @@ impl Default for Settings {
             work: Work::default(),
             speech_keep: false,
             speech_model: String::new(),
-            kyanite: true,
+            kyanite: false,
             update_look: true,
         }
     }

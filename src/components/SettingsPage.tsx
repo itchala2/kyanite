@@ -110,7 +110,8 @@ export function SettingsPage({
   useEffect(() => setProblem(null), [tab]);
   const change = (part: Partial<Settings>) => onChange(part).then((why) => (setProblem(why), why === null));
   const words = find.trim().toLowerCase();
-  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => !words || t.name.toLowerCase().includes(words) || t.words.includes(words)) })).filter((g) => g.tabs.length);
+  // Kyanite Prism is not out yet, so only somebody who has it open sees its page.
+  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => t.id !== "prism" || overview?.prism).filter((t) => !words || t.name.toLowerCase().includes(words) || t.words.includes(words)) })).filter((g) => g.tabs.length);
   const shown = groups.flatMap((g) => g.tabs);
   const at = shown.find((t) => t.id === tab) ?? shown[0];
   const here = models.filter((m) => m.place === HERE);
