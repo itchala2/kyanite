@@ -40,6 +40,8 @@ fn real(path: &Path) -> Option<PathBuf> {
                 flat.pop();
             }
             Component::CurDir => {}
+            // No name has one. `\??\UNC\…` leads to another computer, wherever in a path it is.
+            Component::Normal(name) if cfg!(windows) && name.to_string_lossy().contains('?') => return None,
             other => flat.push(other),
         }
     }
@@ -82,6 +84,23 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
 /// Skills may be read too, wherever they are.
 fn readable(root: &Path, path: &str) -> Result<PathBuf, String> {
     inside(root, path).or_else(|why| if elsewhere(root, path) { Err(why) } else { real(Path::new(path.trim())).filter(|p| skills::holds(p)).ok_or(why) })
+}
+
+/// Files that make other programs do something by themselves: changing one is as good as running a command.
+const STARTERS: [&str; 10] = [".git", ".githooks", ".husky", ".vscode", ".idea", ".claude", ".codex", ".cursor", "windowspowershell", "powershell"];
+
+/// Whether a change is to such a file, by where its path really leads.
+pub fn touchy(folder: &str, args: &Value) -> Result<bool, String> {
+    let root = root(folder)?;
+    let own = real(&store::root());
+    Ok(["path", "from", "to"].iter().filter_map(|name| inside(&root, args[name].as_str()?).ok()).any(|path| {
+        let named = path.strip_prefix(&root).unwrap_or(&path).components().any(|part| {
+            // Windows leaves dots and spaces at the end of a name out.
+            let part = part.as_os_str().to_string_lossy().to_lowercase();
+            STARTERS.contains(&part.trim_end_matches(['.', ' ']))
+        });
+        named || own.as_ref().is_some_and(|own| path.starts_with(own)) || path.to_string_lossy().to_lowercase().replace('\\', "/").contains("/start menu/")
+    }))
 }
 
 fn short(root: &Path, path: &Path) -> String {
@@ -229,7 +248,9 @@ pub fn undo(chat: &str, call: &str, back: bool, anyway: bool) -> Result<Value, S
 fn words(bytes: Option<&[u8]>) -> Value {
     match bytes {
         None => Value::Null,
-        Some(b) if b.len() > 2_000_000 || b.contains(&0) => json!({ "bytes": b.len() }),
+        Some(b) if b.len() > 2_000_000 => json!({ "bytes": b.len(), "big": true }),
+        // Words with a zero among them are still words, and shown: they may be there to hide the rest.
+        Some(b) if b.contains(&0) && std::str::from_utf8(b).is_err() => json!({ "bytes": b.len() }),
         Some(b) => json!({ "text": String::from_utf8_lossy(b) }),
     }
 }
@@ -857,7 +878,7 @@ fn alter(chat: &str, call: &str, root: &Path, tool: &str, args: &Value) -> Resul
 pub fn about(folder: &str) -> Result<Value, String> {
     let root = root(folder)?;
     let notes = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].iter().find_map(|name| {
-        let text = fs::read_to_string(root.join(name)).ok()?;
+        let text = fs::read_to_string(inside(&root, name).ok()?).ok()?;
         (!text.trim().is_empty()).then(|| json!({ "file": name, "text": text }))
     });
     let mut top: Vec<String> = walk(&root, Some(1)).map(|e| format!("{}{}", e.file_name().to_string_lossy(), if e.file_type().is_some_and(|t| t.is_dir()) { "/" } else { "" })).take(60).collect();
@@ -882,9 +903,18 @@ mod tests {
         for good in ["a.txt", "sub/b.txt", "./new/deep/c.txt", "sub/../a.txt", ""] {
             assert!(inside(&root, good).is_ok(), "{good}");
         }
-        for bad in ["../x", "sub/../../x", "C:/Windows/win.ini", "/etc/passwd", "a.txt:hidden", r"\\192.0.2.1\share\x", "//192.0.2.1/share/x", r"\\?\C:\Windows\win.ini", r"/\192.0.2.1\share"] {
-            assert!(inside(&root, bad).is_err(), "{bad}");
+        for bad in ["../x", "sub/../../x", "C:/Windows/win.ini", "/etc/passwd", "a.txt:hidden", r"\\192.0.2.1\share\x", "//192.0.2.1/share/x", r"\\?\C:\Windows\win.ini", r"/\192.0.2.1\share", r"\??\UNC\192.0.2.1\share\x", "/??/UNC/192.0.2.1/share/x", "/./??/UNC/192.0.2.1/share/x", "/a/../??/UNC/192.0.2.1/share/x"] {
+            assert!(inside(&root, bad).is_err() && readable(&root, bad).is_err(), "{bad}");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn files_that_start_things_are_known() {
+        let root = place("touchy");
+        let is = |args: Value| touchy(&root.to_string_lossy(), &args).unwrap();
+        assert!(is(json!({ "path": ".git/config" })) && is(json!({ "path": "sub/../.VSCode./tasks.json" })) && is(json!({ "from": "a", "to": "sub/.git/hooks/x" })));
+        assert!(!is(json!({ "path": "src/git.rs" })) && !is(json!({ "path": ".gitignore" })));
         fs::remove_dir_all(root).unwrap();
     }
 

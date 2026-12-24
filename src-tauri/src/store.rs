@@ -159,8 +159,12 @@ pub struct Settings {
     pub work: Work,
     /// Keeps the speech model loaded for as long as the app is open.
     pub speech_keep: bool,
+    /// A folder with a speech model to use instead of the one that comes with the app.
+    pub speech_model: String,
     /// Shows the chats in Kyanite Prism while that is open. Saved under the name that app had before.
     pub kyanite: bool,
+    /// Asks GitHub now and then whether there is a newer Kyanite.
+    pub update_look: bool,
 }
 
 impl Default for Settings {
@@ -180,7 +184,9 @@ impl Default for Settings {
             share: Share::default(),
             work: Work::default(),
             speech_keep: false,
+            speech_model: String::new(),
             kyanite: true,
+            update_look: true,
         }
     }
 }

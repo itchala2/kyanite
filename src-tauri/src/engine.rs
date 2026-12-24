@@ -107,6 +107,8 @@ fn explain(log: &VecDeque<String>) -> String {
     let has = |words: &[&str]| words.iter().any(|word| all.contains(word));
     if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
         "This model is a newer kind than the engine knows. A newer llama.cpp should run it.".into()
+    } else if has(&["has invalid number of dimensions"]) {
+        "This model is not for chatting. It is most likely one that makes pictures or video.".into()
     } else if has(&["lora adapter", "apply lora", "load lora", "lora tensor"]) {
         "An add-on (LoRA) chosen for this model does not fit it. Take it off in Settings, under My models.".into()
     } else if has(&["out of memory", "failed to allocate", "unable to allocate", "bad allocation", "erroroutofdevicememory"]) {
@@ -283,7 +285,7 @@ impl Engine {
 
     /// One engine's whole life. An error is why it ended when nobody asked it to.
     async fn live(self: Arc<Self>, mine: Status, mut stopped: oneshot::Receiver<()>) -> Result<(), String> {
-        let exe = find().ok_or("The llama.cpp engine is not installed, or not where Settings says it is.")?;
+        let exe = find().ok_or("The engine that runs models is not here yet. Settings, under Engine, gets it with one press.")?;
         // The model before this one needs a moment to give its memory back.
         tokio::time::sleep(Duration::from_millis(400)).await;
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();

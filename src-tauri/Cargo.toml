@@ -3,6 +3,7 @@ name = "kyanite"
 version = "0.1.0"
 description = "Your own models, on your own machine"
 edition = "2021"
+license = "AGPL-3.0-only"
 
 [lib]
 name = "kyanite_lib"
@@ -22,16 +23,19 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 rfd = "0.18.0"
 rmcp = { version = "3.17", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
 which = "8"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 libloading = "0.8"
 getrandom = "0.4"
 sha2 = "0.11"
+base64 = "0.23"
 futures-util = "0.3"
 ignore = "0.4"
 regex = "1"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 codegen-units = 1

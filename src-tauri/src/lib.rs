@@ -6,27 +6,33 @@
 //! - `store`: settings and chats, kept as plain files in `~/.kyanite-core`
 //! - `models`: which model files there are
 //! - `engine`: starts and stops llama.cpp's server for one of them
+//! - `setup`: gets the llama.cpp that fits this PC
 //! - `usage`: how much memory the loaded model takes
 //! - `share`: lets other programs use the models, when switched on
 //! - `skills`: folders that tell a model how to do a kind of job
 //! - `work`: lets a model work in a folder, and undoes what it did
 //! - `speech`: turns what is said into text
 //! - `tools`: MCP servers, and using their tools
+//! - `originals`: the files put in chats, whole
 //! - `prism`: tells Kyanite Prism about the chats, while it is open
+//! - `update`: looks for a newer Kyanite and puts it in place
 //! - `server`: the local endpoint the window talks to
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tauri::{window::{Color, Effect, EffectsBuilder}, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 mod engine;
+mod originals;
 mod prism;
 mod models;
 mod server;
+mod setup;
 mod share;
 mod skills;
 pub mod speech;
 mod store;
 mod tools;
+mod update;
 mod usage;
 mod work;
 
@@ -86,15 +92,28 @@ fn dress(window: WebviewWindow, edge: tauri::State<Edge>) -> tauri::Result<()> {
     window.set_position(PhysicalPosition::new(place.x - edge.left, place.y - edge.top))
 }
 
+/// The key to the local endpoint. Only pages of the app itself can ask for this.
+#[tauri::command]
+fn pass(key: tauri::State<Pass>) -> String {
+    key.0.to_string()
+}
+
+struct Pass(std::sync::Arc<str>);
+
 pub fn run() {
     let state = server::State::new();
     let on_exit = state.clone();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![dress])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Pass(state.pass.clone()))
+        .invoke_handler(tauri::generate_handler![dress, pass])
         .setup(move |app| {
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 state.ear.warm();
+                tauri::async_runtime::spawn_blocking(|| originals::sweep(&[]));
                 tauri::async_runtime::spawn(state.prism.clone().watch(state.tools.clone()));
+                tauri::async_runtime::spawn(state.updates.clone().watch(handle));
                 server::serve(state).await;
             });
             let window = app.get_webview_window("main").expect("the window is in tauri.conf.json");
@@ -123,6 +142,7 @@ pub fn run() {
                 on_exit.bench.end();
                 let bye = async { tokio::time::timeout(std::time::Duration::from_secs(1), on_exit.prism.all_ended()).await };
                 let _ = tauri::async_runtime::block_on(bye);
+                on_exit.updates.put_in_place();
             }
         });
 }

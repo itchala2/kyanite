@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 // The window's line to its own local endpoint (src-tauri/src/server.rs).
 
 import { asOffered, type Offered } from "./tools";
@@ -96,7 +97,7 @@ export interface Shown {
   missed: string[];
   undone: boolean;
 }
-type Side = { text?: string; bytes?: number };
+type Side = { text?: string; bytes?: number; big?: boolean };
 
 export interface Format {
   kind: "json" | "schema" | "grammar";
@@ -158,6 +159,15 @@ export interface Info {
   efforts: string[];
 }
 
+/** The engines there are for this PC. */
+export interface EngineKinds {
+  available: boolean;
+  fits: string;
+  /** The one that is here, where that is known. */
+  now: string | null;
+  kinds: { id: string; size: number }[];
+}
+
 export interface Overview {
   engine: EngineStatus;
   /** Where the engine is, or null when there is none. */
@@ -168,7 +178,12 @@ export interface Overview {
   tools: number;
   /** Kyanite Prism is open on this PC. */
   prism: boolean;
-  speech: { installed: boolean; folder: string };
+  /** Whether what is said can be written down, and if not, why. `live`: the words come while you speak. */
+  speech: { installed: boolean; problem: string | null; live: boolean };
+  /** The engine being fetched, if `kind` is set. */
+  setup: { kind: string | null; done: number; total: number; unpacking: boolean; problem: string | null };
+  /** `found` is a newer version. `page` is null in a copy that was not told where updates are. */
+  update: { now: string; found: string | null; stage: "idle" | "looking" | "fetching" | "ready"; done: number; total: number | null; newest: boolean; problem: string | null; page: string | null };
   /** Commands models left running. */
   running: { id: string; chat: string; command: string }[];
 }
@@ -241,6 +256,9 @@ export interface Settings {
   work: { mode: Mode; recent: string[]; turns: number; patience: number };
   /** Keeps the speech model loaded for as long as the app is open. */
   speech_keep: boolean;
+  update_look: boolean;
+  /** A folder with a speech model of your own. Empty: the one that comes with the app. */
+  speech_model: string;
   /** Shows the chats in Kyanite Prism while that is open. Saved under the name that app had before. */
   kyanite: boolean;
 }
@@ -253,6 +271,8 @@ export interface Attachment {
   data: string;
   pages?: number;
   note?: string;
+  /** The file as it was, kept whole. A model never gets this one. */
+  original?: { id: string; name: string };
 }
 
 /** The finer controls over how words are picked. null leaves it to the model. */
@@ -291,6 +311,8 @@ export interface Call {
   undone?: boolean;
   /** The folder has too many files for all it did to be known. */
   partial?: boolean;
+  /** Asked about because the file it changes can start programs by itself. */
+  touchy?: boolean;
   /** Said long ago, and no longer sent, to make room. */
   dropped?: boolean;
 }
@@ -380,8 +402,15 @@ export interface Count {
   parts?: Record<string, number>;
 }
 
+/** The key to the endpoint, which only our own window is given. */
+let pass: Promise<string> | undefined;
+async function reach(path: string, how: RequestInit = {}): Promise<Response> {
+  pass ??= invoke<string>("pass");
+  return fetch(URL + path, { ...how, headers: { ...(how.headers as Record<string, string>), "X-Kyanite": await pass } });
+}
+
 async function call<T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST", signal?: AbortSignal): Promise<T> {
-  const answer = await fetch(URL + path, {
+  const answer = await reach(path, {
     method,
     signal,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
@@ -396,7 +425,7 @@ export const api = {
   beginSpeech: () => call<{ recording: number }>("/speech/begin", {}),
   /** Hands over the next bit of a recording, and gives everything heard in it so far. */
   hear: async (recording: number, sound: Float32Array<ArrayBuffer>, end: boolean): Promise<string> => {
-    const answer = await fetch(`${URL}/speech/${recording}${end ? "?end" : ""}`, { method: "POST", body: sound });
+    const answer = await reach(`/speech/${recording}${end ? "?end" : ""}`, { method: "POST", body: sound });
     const said = await answer.json().catch(() => ({}));
     if (!answer.ok) throw new Error(said.error ?? "What you said could not be turned into text.");
     return said.text;
@@ -424,7 +453,14 @@ export const api = {
   clearShareLog: () => call("/share/clear", {}),
   newKey: () => call<{ key: string }>("/share/key", {}),
   sent: (chat: string) => call<{ asked: unknown; text: string | null }>(`/sent/${chat}`),
-  storage: () => call<Record<"chats" | "undo" | "engine" | "speech" | "skills" | "models", number>>("/storage"),
+  engineKinds: () => call<EngineKinds>("/setup"),
+  startEngineSetup: (kind: string) => call("/setup/start", { kind }),
+  stopEngineSetup: () => call("/setup/stop", {}),
+  lookForUpdate: () => call("/update/look", {}),
+  /** Fetches it. It goes in when the app closes. */
+  startUpdate: () => call("/update/start", {}),
+  stopUpdate: () => call("/update/stop", {}),
+  storage: () => call<Record<"chats" | "files" | "undo" | "engine" | "speech" | "skills" | "models", number>>("/storage"),
   clearUndo: () => call("/storage/clear-undo", {}),
   exportMany: (files: { name: string; text: string }[]) => call<{ saved: number }>("/export-many", { files }),
   log: () => call<string[]>("/log"),
@@ -442,7 +478,21 @@ export const api = {
   restartTools: (id: string) => call("/tools/restart", { id }),
   callTool: (server: string, tool: string, args: unknown, signal: AbortSignal) => call<{ text: string; images: string[]; failed: boolean }>("/tools/call", { server, tool, args }, "POST", signal),
   answerNow: (id: string) => call<{ done: boolean }>("/answer-now", { id }),
-  export: (name: string, text: string) => call<{ saved: boolean }>("/export", { name, text }),
+  /** Asks where to put it, and saves it there. */
+  save: (name: string, what: { text: string } | { data: string } | { file: string }) => call<{ saved: boolean }>("/save", { name, ...what }),
+  /** Keeps a file put in a chat, whole. Gives its id. */
+  keep: async (file: Blob): Promise<string> => {
+    const answer = await reach("/files", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    if (!answer.ok) throw new Error("The file could not be kept.");
+    return (await answer.json()).id;
+  },
+  kept: async (id: string): Promise<Blob> => {
+    const answer = await reach(`/files/${id}`);
+    if (!answer.ok) throw new Error("The original of that file is not kept any more.");
+    return answer.blob();
+  },
+  openLink: (url: string) => call("/open-link", { url }),
+  touchy: (folder: string, args: unknown) => call<{ touchy: boolean }>("/work/touchy", { folder, args }).then((s) => s.touchy, () => false),
   openFolder: (what: "" | "logs" | "skills" | "chats" = "") => call("/open-folder", { what }),
   chat: (id: string) => call<Chat>(`/chats/${id}`),
   saveChat: (chat: Chat) => call(`/chats/${chat.id}`, chat, "PUT"),
@@ -586,7 +636,7 @@ export async function ask(
   on: (reply: Partial<Take>) => void,
   { named, tools = [], size = null }: { named?: (id: string) => void; tools?: Offered[]; size?: number | null } = {},
 ): Promise<Wish[]> {
-  const answer = await fetch(`${URL}/chat`, {
+  const answer = await reach("/chat", {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json" },

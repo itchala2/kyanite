@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import type { Call, Shown } from "../lib/api";
+import { api, type Call, type Shown } from "../lib/api";
+import { Save } from "./Picture";
+import { seen } from "../lib/seen";
 
 type Row = { kind: "same" | "gone" | "new"; text: string; was?: number; is?: number };
 const AROUND = 3;
@@ -45,18 +47,19 @@ function File({ path, before, after }: Shown["files"][number]) {
   return (
     <div className="diff">
       <header>
-        <b>{path}</b>
+        <b>{seen(path)}</b>
         <span>
           {how} {plain && count("new") > 0 && <i className="is-new">+{count("new")}</i>} {plain && count("gone") > 0 && <i className="is-gone">−{count("gone")}</i>}
+          {after?.text !== undefined && <Save what="a copy of this file" save={async () => (await api.save(path.split(/[\\/]/).pop()!, { text: after.text! })).saved} />}
         </span>
       </header>
-      {!plain && <p className="muted">This is not a text file, so there is nothing to show.</p>}
+      {!plain && <p className="muted">{before?.big || after?.big ? "This file is too big to be shown here." : "This is not a text file, so there is nothing to show."}</p>}
       {drawn.length > 0 && (
         <div className="diff-body">
           {drawn.map(({ row, n }, at) => (
             <div key={n} className={`is-${row.kind}${at > 0 && drawn[at - 1].n !== n - 1 ? " is-apart" : ""}`}>
               <i>{row.is ?? row.was}</i>
-              <code>{row.text || " "}</code>
+              <code>{seen(row.text) || " "}</code>
             </div>
           ))}
         </div>

@@ -64,6 +64,7 @@ export function StorageSettings({ home, act, onLines, onProblem }: { home: strin
             {(
               [
                 ["chats", `${lines.length} chat${lines.length === 1 ? "" : "s"}`],
+                ["files", "Files you put in chats"],
                 ["undo", "Copies kept so changes can be undone"],
                 ["skills", "Your skills"],
                 ["engine", "Engine"],

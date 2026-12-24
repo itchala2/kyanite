@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EngineSetup } from "./components/EngineSetup";
 import { ChatList, type ListActions } from "./components/ChatList";
 import { ChatPanel } from "./components/ChatPanel";
 import { Composer, drafts } from "./components/Composer";
@@ -14,10 +15,11 @@ import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset,
 import { alterCall, asMarkdown, blank, copy, nameFor, presetOf, taken, takesOf, whole } from "./lib/chats";
 import { asOffered, isPrism, offered, type Offered, ruleFor } from "./lib/tools";
 import { bringForward, chatWindows, onNews, popOut, POPPED, tellWindows, windowOf } from "./lib/windows";
-import { changesFiles, forPrism, mustAsk, SKILLS, skillNamed, WORK } from "./lib/work";
+import { changesFiles, fileKey, forPrism, mustAsk, SKILLS, skillNamed, WORK } from "./lib/work";
 import { Folder } from "./components/Folder";
 import { Presets } from "./components/Presets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { UpdateBanner } from "./components/Updates";
 import { Tools } from "./components/Tools";
 import { opensGrandly, Startup } from "./components/Startup";
 import { dress, reveal } from "./lib/window";
@@ -125,6 +127,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it opens
   }, []);
 
+  const fetching = !!overview?.setup.kind || (!!overview && overview.update.stage !== "idle");
   const lookNow = useRef<() => Promise<unknown>>(() => Promise.resolve());
   const starting = page === "settings" || Object.values(servers).some((s) => s.stage === "connecting");
   useEffect(() => {
@@ -136,12 +139,12 @@ export default function App() {
         .catch(() => !gone && setReached(false));
     lookNow.current = look;
     look();
-    const timer = setInterval(look, stage === "loading" || busy || starting ? 700 : 2500);
+    const timer = setInterval(look, stage === "loading" || busy || starting || fetching ? 700 : 2500);
     return () => {
       gone = true;
       clearInterval(timer);
     };
-  }, [stage, busy, starting]);
+  }, [stage, busy, starting, fetching]);
   useEffect(() => {
     if (!reached) return;
     const kept = api.settings().then((kept) => {
@@ -303,7 +306,7 @@ export default function App() {
     popOut: IS_DESKTOP ? (id) => void toWindow(id) : undefined,
     export: (id) => {
       fetchChat(id)
-        .then((c) => api.export(`${c.title.replace(/[\\/:*?"<>|…]/g, "").trim() || "chat"}.md`, asMarkdown(c)))
+        .then((c) => api.save(`${c.title.replace(/[\\/:*?"<>|…]/g, "").trim() || "chat"}.md`, { text: asMarkdown(c) }))
         .catch(tell);
     },
     remove,
@@ -400,6 +403,12 @@ export default function App() {
     });
     return () => void closing.then((stop) => stop());
   }, []);
+  // An update goes in as the app closes, so this closes it like you would, once nothing is being written.
+  const writing = !!busy || !!condensing;
+  const updating = overview?.update.stage === "ready" && !writing;
+  useEffect(() => {
+    if (updating && IS_DESKTOP && !POPPED) void getCurrentWindow().close();
+  }, [updating]);
   const shown = chat?.title;
   useEffect(() => {
     if (POPPED && IS_DESKTOP && shown) getCurrentWindow().setTitle(shown).catch(() => {});
@@ -491,8 +500,10 @@ export default function App() {
         const server = latestSettings.current?.servers.find((s) => s.id === it.server.id) ?? it.server;
         const given = JSON.parse(call.args || "{}");
         const ours = it.server.id === WORK.id;
-        if (ours ? mustAsk(latest.current[id].work, it.tool.name, given) : ruleFor(server, it.tool) !== "allow") {
-          setCall({ state: "asking" });
+        const ask = ours ? await mustAsk(latest.current[id].work, it.tool.name, given) : ruleFor(server, it.tool) !== "allow";
+        if (ask) {
+          const touchy = ask === "touchy";
+          setCall({ state: "asking", touchy });
           setAsking(id);
           const how = await new Promise<"once" | "always" | "no">((done, stopped) => {
             answers.current.set(callId, done);
@@ -503,7 +514,7 @@ export default function App() {
           });
           if (how === "no") return setCall({ state: "refused" });
           if (how === "always" && ours) {
-            put(id, (c) => (c.work ? { ...c, work: changesFiles(it.tool.name) ? { ...c.work, mode: "edits" } : { ...c.work, allowed: [...c.work.allowed, String(given.command)] } } : c));
+            put(id, (c) => (c.work ? { ...c, work: changesFiles(it.tool.name) && !touchy ? { ...c.work, mode: "edits" } : { ...c.work, allowed: [...c.work.allowed, touchy ? fileKey(given) : String(given.command)] } } : c));
           } else if (how === "always") {
             const why = await changeSettings({ servers: (latestSettings.current?.servers ?? []).map((s) => (s.id === server.id ? { ...s, rules: { ...s.rules, [it.tool.name]: "allow" } } : s)) });
             if (why) tell(why);
@@ -829,8 +840,9 @@ export default function App() {
                 <button onClick={() => setProblem(null)}>Dismiss</button>
               </p>
             )}
+            {overview && !POPPED && !(page === "settings" && tab === "update") && <UpdateBanner update={overview.update} waiting={writing} onProblem={tell} />}
             {page === "settings" ? (
-              <SettingsPage settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onTab={setTab} onChange={changeSettings} onClose={() => setPage("chat")} act={listActions} onSkills={reloadSkills} onLines={reloadLines} />
+              <SettingsPage settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onTab={setTab} onChange={changeSettings} onClose={() => setPage("chat")} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
             ) : !has ? null : (
               <>
                 <div
@@ -843,6 +855,7 @@ export default function App() {
                 >
                   {empty ? (
                     <div className="hello">
+                      {overview && !overview.installed && (!model || model.place === HERE) && <EngineSetup overview={overview} onProblem={setProblem} />}
                       <h1>{model ? "Ready when you are" : "No models yet"}</h1>
                       <p>
                         {!model
@@ -856,7 +869,6 @@ export default function App() {
                           Add a model folder
                         </button>
                       )}
-                      {overview && !overview.installed && <p className="banner is-bad">The llama.cpp engine was not found, so models on this PC cannot start.</p>}
                     </div>
                   ) : (
                     <div className="column" ref={column}>

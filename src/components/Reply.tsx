@@ -5,6 +5,8 @@ import { gist } from "../lib/tools";
 import { changesFiles, slug } from "../lib/work";
 import { Changes } from "./Diff";
 import { Files } from "./Composer";
+import { Picture } from "./Picture";
+import { seen } from "../lib/seen";
 
 export function Copy({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -65,10 +67,11 @@ const STATES: Record<Call["state"], string> = { waiting: "next", asking: "needs 
 /** What a tool was given, easy to read where it can be. */
 function tidy(args: string): string {
   try {
-    const all = Object.entries(JSON.parse(args || "{}"));
-    return all.map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`).join("\n");
+    // The command first: nothing a model puts before it can push it out of sight.
+    const all = Object.entries(JSON.parse(args || "{}")).sort(([a], [b]) => Number(b === "command") - Number(a === "command"));
+    return all.map(([name, value]) => `${seen(name)}: ${seen(typeof value === "string" ? value : JSON.stringify(value, null, 2))}`).join("\n");
   } catch {
-    return args;
+    return seen(args);
   }
 }
 
@@ -108,13 +111,14 @@ function Used({ call, free, act }: { call: Call; free: boolean; act: Actions }) 
           <Undo calls={[call]} act={act} />
         </footer>
       )}
-      {call.images?.map((src, n) => <img key={n} src={src} alt={`From ${call.tool}`} />)}
+      {call.images?.map((data, n) => <Picture key={n} file={{ name: `From ${call.tool}`, kind: "image", data }} />)}
+      {asking && call.touchy && <p className="muted">Files like this one can start programs by themselves, so this is asked even when files may be changed freely.</p>}
       {asking && (
         <div className="picks">
           <button className="is-on" onClick={() => allow(call.id, "once")}>
             Allow
           </button>
-          <button onClick={() => allow(call.id, "always")}>{changes ? "Allow all file changes in this chat" : ours ? "Always allow this command here" : "Always allow this tool"}</button>
+          <button onClick={() => allow(call.id, "always")}>{call.touchy ? "Always allow this file here" : changes ? "Allow all file changes in this chat" : ours ? "Always allow this command here" : "Always allow this tool"}</button>
           <button onClick={() => allow(call.id, "no")}>Don't allow</button>
         </div>
       )}

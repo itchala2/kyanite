@@ -1,4 +1,7 @@
 import { memo, type ReactNode, useState } from "react";
+import { Save } from "../components/Picture";
+import { api } from "./api";
+import { codeName } from "./save";
 
 /**
  * A small Markdown renderer for replies, from Prism's. It builds React elements and never
@@ -16,7 +19,10 @@ function Code({ language, text }: { language: string; text: string }) {
     <div className="code">
       <header>
         <span>{language || "code"}</span>
-        <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+        <div>
+          <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+          <Save what="this as a file" save={async () => (await api.save(codeName(language), { text })).saved} />
+        </div>
       </header>
       <pre>{text}</pre>
     </div>
@@ -39,7 +45,15 @@ function inline(text: string, key: string): ReactNode[] {
     } else if (label && href) {
       out.push(
         /^https?:\/\//i.test(href) ? (
-          <a key={k} href={href} target="_blank" rel="noreferrer">
+          <a
+            key={k}
+            href={href}
+            title={href}
+            onClick={(e) => {
+              e.preventDefault();
+              void api.openLink(href);
+            }}
+          >
             {label}
           </a>
         ) : (

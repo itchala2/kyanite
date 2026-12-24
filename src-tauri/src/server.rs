@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{engine::{self, Engine, Info, Stage}, prism::Link, models::{self, Model}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, usage, work::{self, Bench}};
+use crate::{engine::{self, Engine, Info, Stage}, prism::Link, models::{self, Model}, originals, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -17,12 +17,21 @@ use tower_http::cors::CorsLayer;
 
 pub const PORT: u16 = 47700;
 /// The window in the built app (Windows, then macOS and Linux), and while developing.
+#[cfg(debug_assertions)]
 const WINDOWS: [&str; 4] = ["http://tauri.localhost", "tauri://localhost", "http://localhost:1430", "http://127.0.0.1:1430"];
+#[cfg(not(debug_assertions))]
+const WINDOWS: [&str; 2] = ["http://tauri.localhost", "tauri://localhost"];
+/// The header the window says its key in.
+const PASS: &str = "x-kyanite";
 /// Marks a model that runs on this computer's own engine.
 const HERE: &str = "here";
 
 #[derive(Clone)]
 pub struct State {
+    /// New each time the app starts, and given to our own window alone (`pass` in lib.rs).
+    pub pass: Arc<str>,
+    setup: Arc<Setup>,
+    pub updates: Arc<Updates>,
     pub engine: Arc<Engine>,
     pub ear: Arc<Ear>,
     http: reqwest::Client,
@@ -39,7 +48,7 @@ impl State {
         // No proxy: what is said here goes to the address chosen and nowhere in between.
         let http = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).build().unwrap();
         let engine = Arc::new(Engine::new());
-        State { door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
+        State { pass: engine::secret().into(), setup: Arc::default(), updates: Arc::default(), door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
     }
 }
 
@@ -58,12 +67,16 @@ fn wrong(why: impl ToString) -> Problem {
     Problem(StatusCode::BAD_REQUEST, why.to_string())
 }
 
-/// Websites open in a browser on this computer can reach this address too. Only our own window may use it.
-async fn ours(request: Request, next: Next) -> Response {
+/// Websites, other programs and tools a model uses can reach this address too. Only our own window
+/// may use it: what is asked before a command runs is asked there, so whoever gets in here is not asked.
+async fn ours(s: Ctx, request: Request, next: Next) -> Response {
     let known = {
         let head = |name| request.headers().get(name).and_then(|v: &HeaderValue| v.to_str().ok());
         let host_ok = head(header::HOST).is_some_and(|h| h == format!("127.0.0.1:{PORT}") || h == format!("localhost:{PORT}"));
-        host_ok && head(header::ORIGIN).is_none_or(|o| WINDOWS.contains(&o))
+        let origin_ok = head(header::ORIGIN).is_none_or(|o| WINDOWS.contains(&o));
+        // A browser asks first whether it may ask (OPTIONS), and cannot say the key in that.
+        let pass_ok = request.method() == Method::OPTIONS || request.headers().get(PASS).is_some_and(|given| same(given.as_bytes(), s.pass.as_bytes()));
+        host_ok && origin_ok && pass_ok
     };
     if known {
         next.run(request).await
@@ -72,12 +85,17 @@ async fn ours(request: Request, next: Next) -> Response {
     }
 }
 
+/// Whether two keys are the same, in a time that does not tell how much of them is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
+}
+
 pub async fn serve(state: State) {
     state.door.sync();
     let cors = CorsLayer::new()
         .allow_origin(WINDOWS.map(HeaderValue::from_static))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE])
+        .allow_headers([header::CONTENT_TYPE, header::HeaderName::from_static(PASS)])
         .expose_headers([header::HeaderName::from_static("x-pictures-left-out")]);
     let app = Router::new()
         .route("/api/state", get(overview))
@@ -110,14 +128,23 @@ pub async fn serve(state: State) {
         .route("/api/prism", post(|s: Ctx, Json(event): Json<Value>| async move { Json(json!({ "context": s.prism.tell(event).await })) }))
         .route("/api/speech/begin", post(|s: Ctx| async move { s.ear.begin().map(|n| Json(json!({ "recording": n }))).map_err(wrong) }))
         .route("/api/speech/{recording}", post(hear))
-        .route("/api/export", post(export))
+        .route("/api/setup", get(|| async { aside(|| Ok(setup::choices())).await }))
+        .route("/api/setup/start", post(|s: Ctx, Json(ask): Json<Value>| async move { s.setup.start(ask["kind"].as_str().unwrap_or_default(), s.engine.clone()).map(|_| Json(json!({}))).map_err(wrong) }))
+        .route("/api/setup/stop", post(|s: Ctx| async move { s.setup.stop(); Json(json!({})) }))
+        .route("/api/update/look", post(|s: Ctx| async move { s.updates.look(true).await; Json(json!({})) }))
+        .route("/api/update/start", post(|s: Ctx| async move { s.updates.start().map(|_| Json(json!({}))).map_err(wrong) }))
+        .route("/api/update/stop", post(|s: Ctx| async move { s.updates.stop(); Json(json!({})) }))
+        .route("/api/files", post(keep_file).layer(DefaultBodyLimit::max(200_000_000)))
+        .route("/api/files/{id}", get(kept_file))
+        .route("/api/save", post(save))
         .route("/api/export-many", post(export_many))
         .route("/api/open-folder", post(open_folder))
+        .route("/api/open-link", post(open_link))
         .route("/api/chats", get(|Query(ask): Query<HashMap<String, String>>| async move { Json(json!(store::chats(ask.get("find").map_or("", |f| f)))) }))
         .route("/api/chats/{id}", get(read_chat).put(write_chat).delete(remove_chat))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
-        .layer(middleware::from_fn(ours))
+        .layer(middleware::from_fn_with_state(state.clone(), ours))
         .with_state(state);
     // While developing, the app before this one may take a moment to let go of the port.
     for _ in 0..40 {
@@ -131,7 +158,7 @@ pub async fn serve(state: State) {
 }
 
 async fn overview(s: Ctx) -> Json<Value> {
-    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": { "installed": speech::installed(), "folder": speech::folder() } }))
+    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": speech::stands(), "setup": s.setup.status(), "update": s.updates.status() }))
 }
 
 fn address(place: &Place, path: &str) -> String {
@@ -206,9 +233,13 @@ async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
             return Err(wrong(format!("{} needs a command to start it, or an address that starts with http:// or https://", server.name)));
         }
     }
+    let before = store::settings().speech_model;
     store::save_settings(&settings).map_err(wrong)?;
     s.tools.sync();
     s.door.sync();
+    if settings.speech_model != before {
+        s.ear.change();
+    }
     s.ear.warm();
     if !settings.kyanite {
         s.prism.all_ended().await;
@@ -277,6 +308,7 @@ async fn work_other(s: Ctx, Path(what): Path<String>, Json(body): Json<Value>) -
         let get = |name: &str| body[name].as_str().unwrap_or_default();
         match what.as_str() {
             "about" => work::about(get("folder")),
+            "touchy" => work::touchy(get("folder"), &body["args"]).map(|is| json!({ "touchy": is })),
             "preview" => work::preview(get("folder"), get("tool"), &body["args"]),
             "change" => work::shown(get("chat"), get("call")),
             "undo" => work::undo(get("chat"), get("call"), body["back"] != false, body["anyway"] == true),
@@ -292,7 +324,7 @@ async fn storage() -> Answer {
         let of = |name: &str| store::weight(&store::root().join(name));
         let found = models::find(&store::settings().model_folders);
         let models: u64 = found.models.iter().map(|m| m.size).chain(found.loras.iter().map(|l| l.size)).sum();
-        Ok(json!({ "chats": of("chats"), "undo": of("undo"), "engine": of("engine"), "speech": of("speech"), "skills": of("skills"), "models": models }))
+        Ok(json!({ "chats": of("chats"), "undo": of("undo"), "engine": of("engine"), "speech": of("speech"), "skills": of("skills"), "files": of("files"), "models": models }))
     })
     .await
 }
@@ -414,12 +446,50 @@ async fn count(s: Ctx, Json(body): Json<Value>) -> Answer {
     Ok(Json(json!({ "exact": true, "parts": parts, "total": total.map(|v| v["input_tokens"].clone()) })))
 }
 
-/// Saves text to a file wherever you choose.
-async fn export(Json(body): Json<Value>) -> Answer {
-    let name = body["name"].as_str().unwrap_or("chat.md");
-    let Some(file) = rfd::AsyncFileDialog::new().set_title("Save").set_file_name(name).save_file().await else { return Ok(Json(json!({ "saved": false }))) };
-    std::fs::write(file.path(), body["text"].as_str().unwrap_or_default()).map_err(wrong)?;
-    Ok(Json(json!({ "saved": true })))
+/// Keeps a file put in a chat, whole.
+async fn keep_file(bytes: Bytes) -> Answer {
+    aside(move || originals::keep(&bytes).map(|id| json!({ "id": id }))).await
+}
+
+fn lost() -> Problem {
+    Problem(StatusCode::NOT_FOUND, "The original of that file is not kept any more.".into())
+}
+
+async fn kept_file(Path(id): Path<String>) -> Result<Response, Problem> {
+    let path = originals::path(&id).ok_or_else(lost)?;
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(wrong)?.map_err(wrong)?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+/// Saves something wherever you choose: `text`, what is in a `data` URL, or a kept `file`.
+async fn save(Json(body): Json<Value>) -> Answer {
+    use base64::Engine as _;
+    enum What { Bytes(Vec<u8>), File(std::path::PathBuf) }
+    // Looked at before asking where, so nobody picks a place for nothing.
+    let what = if let Some(id) = body["file"].as_str() {
+        What::File(originals::path(id).ok_or_else(lost)?)
+    } else if let Some(data) = body["data"].as_str() {
+        let (_, data) = data.split_once(";base64,").ok_or_else(|| wrong("That cannot be saved."))?;
+        What::Bytes(base64::engine::general_purpose::STANDARD.decode(data).map_err(wrong)?)
+    } else {
+        What::Bytes(body["text"].as_str().unwrap_or_default().into())
+    };
+    let name: String = body["name"].as_str().unwrap_or("file").chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    let mut ask = rfd::AsyncFileDialog::new().set_title("Save as").set_file_name(&name);
+    // Without this Windows leaves the ending off when you type a name of your own.
+    if let Some((_, ending)) = name.rsplit_once('.').filter(|(_, e)| (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())) {
+        ask = ask.add_filter(format!("{} file", ending.to_uppercase()), &[ending]).add_filter("Any file", &["*"]);
+    }
+    let Some(to) = ask.save_file().await else { return Ok(Json(json!({ "saved": false }))) };
+    aside(move || {
+        match what {
+            What::Bytes(bytes) => std::fs::write(to.path(), bytes),
+            What::File(from) => std::fs::copy(from, to.path()).map(|_| ()),
+        }
+        .map_err(|e| format!("It could not be saved: {e}"))?;
+        Ok(json!({ "saved": true }))
+    })
+    .await
 }
 
 /// Saves many texts, each in a file of its own, in a folder you choose.
@@ -450,6 +520,23 @@ async fn open_folder(Json(body): Json<Value>) -> Answer {
     std::fs::create_dir_all(&folder).map_err(wrong)?;
     let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     std::process::Command::new(program).arg(folder).spawn().map_err(wrong)?;
+    Ok(Json(json!({})))
+}
+
+/// Opens a web page in the browser this PC uses. Nothing but web pages: a link can also name a program.
+async fn open_link(Json(body): Json<Value>) -> Answer {
+    let url = reqwest::Url::parse(body["url"].as_str().unwrap_or_default()).map_err(wrong)?;
+    if !["http", "https"].contains(&url.scheme()) {
+        return Err(wrong("Only web pages can be opened."));
+    }
+    #[cfg(windows)]
+    // SAFETY: both texts end in a zero and outlive the call.
+    unsafe {
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(url.as_str()).as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(url.as_str()).spawn().map_err(wrong)?;
     Ok(Json(json!({})))
 }
 
@@ -542,7 +629,9 @@ async fn write_chat(Path(id): Path<String>, Json(chat): Json<Value>) -> Answer {
 }
 
 async fn remove_chat(s: Ctx, Path(id): Path<String>) -> Answer {
+    let had = store::chat(&id).map(|chat| originals::of(&chat.to_string())).unwrap_or_default();
     store::remove_chat(&id).map_err(wrong)?;
+    tokio::task::spawn_blocking(move || originals::sweep(&had));
     s.bench.forget(&id);
     s.sent.lock().unwrap().remove(&id);
     s.prism.ended(&id).await;

@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { Attachment, Prompt, Skill } from "../lib/api";
+import { api, type Attachment, type Prompt, type Skill } from "../lib/api";
 import { read } from "../lib/files";
 import { type Recording, record } from "../lib/mic";
+import { saveFile } from "../lib/save";
 import { usePref } from "../lib/prefs";
 import type { Draft } from "../lib/windows";
 import { doubt, slug } from "../lib/work";
+import { Picture, Save } from "./Picture";
 import { Popover } from "./Popover";
 import { Waves } from "./Waves";
 
@@ -17,15 +19,16 @@ export function Files({ files, onRemove }: { files: Attachment[]; onRemove?: (n:
     <div className="files">
       {files.map((file, n) => (
         <div key={n} className={`file is-${file.kind}`}>
-          {file.kind === "image" ? <img src={file.data} alt={file.name} /> : <i>{file.kind === "audio" ? "♪" : (/\.(\w{1,5})$/.exec(file.name)?.[1] ?? "text")}</i>}
+          {file.kind === "image" ? <Picture file={file} plain={!!onRemove} /> : <i>{file.kind === "audio" ? "♪" : (/\.(\w{1,5})$/.exec(file.name)?.[1] ?? "text")}</i>}
           {file.kind !== "image" && (
             <span>
               <b>{file.name}</b>
               <small>{[file.pages && `${file.pages} page${file.pages === 1 ? "" : "s"}`, file.kind === "text" && `${file.data.length.toLocaleString()} letters`, file.note].filter(Boolean).join(" · ")}</small>
             </span>
           )}
+          {!onRemove && file.kind !== "image" && <Save what={file.name} save={() => saveFile(file)} />}
           {onRemove && (
-            <button onClick={() => onRemove(n)} aria-label={`Take ${file.name} off`}>
+            <button className="take-off" onClick={() => onRemove(n)} aria-label={`Take ${file.name} off`}>
               ✕
             </button>
           )}
@@ -200,7 +203,12 @@ export function Composer({
       setReading((n) => n + 1);
       read(file)
         .then(
-          (found) => setFiles((now) => [...now, ...found]),
+          async (found) => {
+            const name = file.name || found[0].name;
+            // Without it the file still goes along, only not whole.
+            const id = await api.keep(file).catch(() => null);
+            setFiles((now) => [...now, ...found.map((f) => (id ? { ...f, original: { id, name } } : f))]);
+          },
           (why) => setBad(why instanceof Error ? why.message : `${file.name} could not be read.`),
         )
         .finally(() => setReading((n) => n - 1));

@@ -87,7 +87,9 @@ fn inside(folder: &Path) -> Vec<String> {
     }
     let mut out = vec![];
     walk(folder, folder, 5, &mut out);
-    out.retain(|f| f != FILE);
+    // A link may lead out of the folder.
+    let home = dunce(folder);
+    out.retain(|f| f != FILE && home.as_ref().is_some_and(|home| dunce(&folder.join(f)).is_some_and(|real| real.starts_with(home))));
     out.sort();
     out
 }

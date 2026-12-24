@@ -1,4 +1,4 @@
-import type { Chat, Given, Mode, Server, Skill, Tool, Work } from "./api";
+import { api, type Chat, type Given, type Mode, type Server, type Skill, type Tool, type Work } from "./api";
 import type { Offered } from "./tools";
 
 // The tools Kyanite has of its own: working in a folder, and skills.
@@ -29,14 +29,20 @@ export const changesFiles = (name: string) => CHANGES.includes(name);
 
 export const MODES: { id: Mode; name: string; about: string }[] = [
   { id: "ask", name: "Ask first", about: "Reads freely. Asks before it changes a file or runs a command." },
-  { id: "edits", name: "Change files freely", about: "Asks only before it runs a command." },
+  { id: "edits", name: "Change files freely", about: "Asks before it runs a command, or changes a file that can start programs by itself, like those in .git." },
   { id: "all", name: "Do everything", about: "Never asks, also not before a command." },
 ];
 
+/** How a file that may always be changed is remembered, among the commands that may be run. No command starts like this. */
+export const fileKey = (args: Record<string, unknown>) => `\n${JSON.stringify([args.path ?? args.from, args.to])}`;
+
 /** Whether one of our own tools has to be asked about first. */
-export function mustAsk(work: Work | null, name: string, args: Record<string, unknown>): boolean {
+export async function mustAsk(work: Work | null, name: string, args: Record<string, unknown>): Promise<"touchy" | boolean> {
   if (!work || work.mode === "all") return false;
-  if (changesFiles(name)) return work.mode === "ask";
+  if (changesFiles(name)) {
+    if (!work.allowed.includes(fileKey(args)) && (await api.touchy(work.folder, args))) return "touchy";
+    return work.mode === "ask" && !work.allowed.includes(fileKey(args));
+  }
   if (name === "run_command") return !work.allowed.includes(String(args.command ?? ""));
   return false;
 }

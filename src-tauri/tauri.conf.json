@@ -28,9 +28,17 @@
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:47700; img-src 'self' data: blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'"
     }
   },
+  "plugins": {
+    "updater": { "endpoints": ["https://github.com/itchala2/kyanite/releases/latest/download/latest.json"], "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCNDRCQjVFODRCRDZCNDIKUldSQ2E3MkVYcnRFeTBiL3VVZzNZb1FML1krMXZpVnVIdEZEL0VEaTgySWpzSVFIVVprUFB0cm4K", "requireSignedVersion": true }
+  },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "Kyanite",
+    "homepage": "https://github.com/itchala2/kyanite",
+    "copyright": "Free and open source, under the AGPL",
+    "license": "AGPL-3.0-only",
+    "windows": { "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "sidebarImage": "installer/side.bmp", "installerHooks": "installer/hooks.nsh" } },
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
   }
 }

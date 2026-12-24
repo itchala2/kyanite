@@ -413,6 +413,22 @@ textarea:focus {
   color: color-mix(in srgb, var(--bad) 60%, var(--text));
 }
 
+.banner.is-update {
+  justify-content: flex-start;
+  padding: 6px 6px 6px 14px;
+  border-color: color-mix(in srgb, var(--kyanite) 45%, transparent);
+  background: color-mix(in srgb, var(--kyanite) 10%, transparent);
+  color: var(--text);
+}
+
+.banner.is-update span {
+  flex: 1;
+}
+
+.banner.is-update .icon {
+  font-size: 18px;
+}
+
 /* ── The list of chats ── */
 
 .new-chat {
@@ -1432,7 +1448,7 @@ h3 {
   color: var(--text-3);
 }
 
-.file > button {
+.file > .take-off {
   position: absolute;
   top: -6px;
   right: -6px;
@@ -1445,7 +1461,7 @@ h3 {
   color: var(--text-2);
 }
 
-.file > button:hover {
+.file > .take-off:hover {
   color: var(--bad);
 }
 
@@ -1466,6 +1482,128 @@ h3 {
 
 .bubble .file.is-image {
   max-width: 100%;
+}
+
+/* A picture, and the arrow that saves things. */
+.shot,
+.file .shot {
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.shot-open {
+  display: block;
+  max-width: 100%;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.shot img {
+  display: block;
+  max-width: 100%;
+  border-radius: 8px;
+}
+
+.shot > small.is-bad {
+  display: block;
+  padding-top: 4px;
+  white-space: normal;
+  color: var(--bad);
+}
+
+.save {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--text-2);
+}
+
+.save:hover,
+.save.is-done {
+  background: color-mix(in srgb, var(--kyanite-deep) 30%, transparent);
+  color: var(--kyanite-pale);
+}
+
+.save.is-bad {
+  color: var(--bad);
+}
+
+.shot > .save {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+}
+
+.shot > .save:hover {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.code header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code header .save,
+.diff header .save {
+  width: 20px;
+  height: 18px;
+}
+
+.diff header .save {
+  display: inline-grid;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.picture-menu {
+  position: fixed;
+  bottom: auto;
+  z-index: 80;
+}
+
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 14px;
+  place-items: center;
+  padding: 48px 28px 18px;
+  background: rgba(0, 0, 0, 0.86);
+}
+
+.viewer > img {
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  border-radius: 6px;
+  cursor: zoom-out;
+}
+
+.viewer > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  font-size: 12.5px;
+  color: #cfd6e4;
+}
+
+.viewer > footer span {
+  overflow: hidden;
+  margin-right: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ── Your own messages ── */
@@ -2003,12 +2141,12 @@ kbd {
   user-select: text;
 }
 
-.used > img {
-  display: block;
-  max-width: calc(100% - 24px);
-  max-height: 340px;
+.used > .shot {
   margin: 0 12px 12px;
-  border-radius: 8px;
+}
+
+.used > .shot img {
+  max-height: 340px;
 }
 
 .chat-line em {
@@ -2732,7 +2870,8 @@ kbd {
   }
 }
 
-.set-row select {
+.set-row select,
+.setup select {
   flex: none;
   max-width: 260px;
   padding: 7px 10px;
@@ -2742,4 +2881,78 @@ kbd {
   color: var(--text);
   font: inherit;
   font-size: 13px;
+}
+
+.setup {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.setup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.setup .button:not(.is-primary) {
+  justify-self: start;
+}
+
+.setup progress:indeterminate {
+  background: var(--kyanite);
+  animation: placing 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes placing {
+  from {
+    opacity: 0.25;
+  }
+}
+
+.card .setup-row {
+  justify-content: flex-start;
+}
+
+.hello .setup {
+  width: 440px;
+  margin-bottom: 26px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--well);
+  text-align: left;
+}
+
+.hello .setup strong {
+  color: var(--text);
+}
+
+.setup progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  accent-color: var(--kyanite);
+}
+
+.setup progress::-webkit-progress-bar {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.setup progress::-webkit-progress-value {
+  background: var(--kyanite);
+  transition: width 0.4s linear;
+}
+
+/* What is asked about is seen whole, so nothing in it can be missed. */
+.used.is-asking pre {
+  max-height: none;
+}
+
+.used.is-asking > .muted {
+  padding: 0 13px 8px;
 }

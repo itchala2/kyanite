@@ -107,7 +107,9 @@ fn reasons(error: &(dyn std::error::Error + 'static)) -> String {
         }
         next = e.source();
     }
-    all.join(": ")
+    // The whole address is in some of these, and a key may be part of it.
+    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(https?://[^\s/?#)]+)[^\s)]*").unwrap());
+    ADDRESS.replace_all(&all.join(": "), "$1").into_owned()
 }
 
 fn unreachable(server: &Server, why: String, log: &Log) -> String {

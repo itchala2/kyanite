@@ -1,4 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
+import { UpdateSettings } from "./Updates";
+import { EngineSetup } from "./EngineSetup";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
 import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning } from "../lib/api";
 import { usePref } from "../lib/prefs";
@@ -14,7 +16,7 @@ import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
 import { ToolSettings } from "./ToolSettings";
 
-export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "models" | "defaults" | "places" | "api" | "about" | "storage";
+export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "models" | "defaults" | "places" | "api" | "about" | "storage" | "update";
 /** The words beside each name are what searching finds it by. */
 const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }[] = [
   {
@@ -30,7 +32,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
       { id: "chats", name: "New chats", words: "instructions system prompt reasoning effort thinking temperature reply limit enter send paste default" },
       { id: "presets", name: "Presets", words: "setup switch model instructions tools profile" },
       { id: "prompts", name: "Saved prompts", words: "text reuse template" },
-      { id: "speech", name: "Talking", words: "speech voice microphone mic dictate listen audio" },
+      { id: "speech", name: "Talking", words: "speech voice microphone mic dictate listen audio whisper model language" },
     ],
   },
   {
@@ -54,8 +56,9 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "System",
     tabs: [
-      { id: "about", name: "Engine", words: "llama.cpp version log problem about" },
+      { id: "about", name: "Engine", words: "llama.cpp version log problem about download nvidia cuda vulkan amd intel" },
       { id: "storage", name: "Storage", words: "archive archived chats delete export save files folder data size room undo" },
+      { id: "update", name: "Updates", words: "version new newest check update upgrade github release" },
     ],
   },
 ];
@@ -76,6 +79,7 @@ export function SettingsPage({
   act,
   onSkills,
   onLines,
+  waiting,
 }: {
   settings: Settings | null;
   models: Model[];
@@ -92,6 +96,8 @@ export function SettingsPage({
   act: ListActions;
   onSkills: () => void;
   onLines: () => void;
+  /** A reply is being written, which an update waits for. */
+  waiting: boolean;
 }) {
   const [find, setFind] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -119,10 +125,11 @@ export function SettingsPage({
     prism: () => <Prism settings={settings!} open={!!overview?.prism} change={change} />,
     api: () => <ShareSettings settings={settings!} change={change} onProblem={setProblem} />,
     storage: () => <StorageSettings home={overview?.home ?? ""} act={act} onLines={onLines} onProblem={setProblem} />,
+    update: () => <UpdateSettings settings={settings!} update={overview?.update} waiting={waiting} change={change} onProblem={setProblem} />,
     places: () => <Places settings={settings!} change={change} />,
     prompts: () => <Prompts settings={settings!} change={change} />,
     look: () => <Look />,
-    speech: () => <Talking settings={settings!} overview={overview} change={change} />,
+    speech: () => <Talking settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
     keys: () => <Keys />,
     about: () => <About settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
   };
@@ -398,7 +405,7 @@ function Places({ settings, change }: { settings: Settings; change: Change }) {
   );
 }
 
-function Talking({ settings, overview, change }: { settings: Settings; overview: Overview | null; change: Change }) {
+function Talking({ settings, overview, change, onProblem }: { settings: Settings; overview: Overview | null; change: Change; onProblem: (why: string) => void }) {
   const [mic, setMic] = usePref("mic");
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   useEffect(() => {
@@ -412,13 +419,7 @@ function Talking({ settings, overview, change }: { settings: Settings; overview:
     <>
       <p className="lead">The microphone by Send writes down what you say. Your voice stays on this PC, and nothing is heard until you press it. Only the words go to the model, when you send them.</p>
       {speech && !speech.installed && (
-        <div className="card">
-          <Row wide title="The speech files are not here yet" about={<>They go in <code>{speech.folder}</code></>}>
-            <p>
-              <code>model</code> takes what is in <code>sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2</code>, and <code>runner</code> takes the .dll files in the lib folder of <code>sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2</code>. Both are on the k2-fsa/sherpa-onnx releases page on GitHub.
-            </p>
-          </Row>
-        </div>
+        <p className="banner is-bad">{speech.problem}</p>
       )}
       <div className="card">
         <Row title="Microphone" about={mics.length ? undefined : "The others are listed once you have used the button."}>
@@ -435,7 +436,24 @@ function Talking({ settings, overview, change }: { settings: Settings; overview:
           <Switch label="Keep it loaded" on={settings.speech_keep} onChange={(speech_keep) => change({ speech_keep })} />
         </Row>
       </div>
-      <p className="muted">It understands English.</p>
+      <div className="card">
+        <Row wide title="Speech model" about={settings.speech_model ? <code>{settings.speech_model}</code> : "The one that comes with Kyanite: NVIDIA Nemotron. It understands English, and writes along while you speak."}>
+          <div className="setup-row">
+            <button className="button" onClick={() => api.pick("Choose the folder of a speech model").then(({ path }) => void (path && change({ speech_model: path })), (e: Error) => onProblem(e.message))}>
+              Use my own…
+            </button>
+            {settings.speech_model && (
+              <button className="button" onClick={() => change({ speech_model: "" })}>
+                Use Kyanite's
+              </button>
+            )}
+          </div>
+          {settings.speech_model && speech?.installed && <p className="muted">{speech.live ? "This one writes along while you speak." : "This one writes when you stop, not while you speak."}</p>}
+          <p className="muted">
+            Choose the unpacked folder of a model made for sherpa-onnx. Whisper, Parakeet and Zipformer ones work, in many languages. They are on the k2-fsa/sherpa-onnx releases page on GitHub, under asr-models. Whisper files for other apps (.bin, .gguf, .pt) do not work.
+          </p>
+        </Row>
+      </div>
     </>
   );
 }
@@ -571,6 +589,11 @@ function About({ settings, overview, change, onProblem }: { settings: Settings; 
         <Row wide title="Engine" about={overview?.installed ? <code>{overview.installed}</code> : "llama.cpp was not found."}>
           <Field value={settings.engine_path} placeholder="Another llama-server to use instead (optional)" aria-label="Another engine" onSave={(v) => change({ engine_path: v.trim().replace(/^"|"$/g, "") })} />
         </Row>
+        {overview && !settings.engine_path && (
+          <Row wide title="Get another kind" about="All of them are llama.cpp, for different graphics cards.">
+            <EngineSetup overview={overview} settings onProblem={onProblem} />
+          </Row>
+        )}
         <Row title="What the engine says" about="Its own notes about the model it last loaded. Useful when something goes wrong.">
           <button className="button" onClick={() => (log ? setLog(null) : api.log().then(setLog, (e: Error) => onProblem(e.message)))}>
             {log ? "Hide" : "Show"}
