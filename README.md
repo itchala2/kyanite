@@ -17,7 +17,7 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 ## What it does
 
 **Chat**
-- Runs any `.gguf` model with [llama.cpp](https://github.com/ggml-org/llama.cpp). Kyanite gets the version that fits your graphics card.
+- Runs `.gguf` models with [llama.cpp](https://github.com/ggml-org/llama.cpp). Kyanite downloads the right build of llama.cpp for your graphics card, so there's nothing to set up.
 - Takes pictures, PDFs, Office files, code and more. Whether a model can see pictures depends on the model.
 - Talk as well as type. Speech-to-text runs on your PC too, in English, and you can use a speech model of your own for other languages.
 - Shows how full the model's memory is, and can condense a long chat so it can go on.
