@@ -35,8 +35,8 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 
 1. Download the file that ends in `setup.exe` from the [newest release](https://github.com/itchala2/kyanite/releases/latest) and open it.
 2. Windows may say **"Windows protected your PC"**. That is because the app is not signed with a paid certificate. Click **More info**, then **Run anyway**.
-3. Open Kyanite and press the button that gets the engine: 784 MB for NVIDIA cards, 31 MB for others.
-4. Add the folder your models are in. If you have none yet, [Hugging Face](https://huggingface.co/models?library=gguf) has thousands. Pick a `.gguf` file that is smaller than your graphics card's memory, and it will run fast.
+3. Open Kyanite. It gets the engine that fits your PC by itself: 784 MB for NVIDIA cards, 31 MB for others.
+4. Meanwhile, add the folder your models are in. If you have none yet, [Hugging Face](https://huggingface.co/models?library=gguf) has thousands. Pick a `.gguf` file that is smaller than your graphics card's memory, and it will run fast.
 
 You need 64-bit Windows 10 or 11. A graphics card is not required, but without one only small models are quick enough.
 
@@ -59,7 +59,7 @@ npm install
 npm run tauri dev
 ```
 
-`npm run tauri build -- --no-bundle` makes `src-tauri/target/release/kyanite.exe`. How it all fits together is in [CLAUDE.md](CLAUDE.md).
+`npm run tauri build -- --no-bundle` makes `src-tauri/target/release/kyanite.exe`. What each part is for is at the top of `src-tauri/src/lib.rs`.
 
 ## Contributing
 

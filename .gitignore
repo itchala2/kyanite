@@ -26,3 +26,6 @@ src-tauri/target
 src-tauri/gen
 
 src-tauri/installer/parts
+
+# Notes for the AI that works on this
+CLAUDE.md

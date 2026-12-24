@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type EngineKinds, type Overview } from "../lib/api";
 import { size } from "../lib/chats";
 
-const NAMES: Record<string, { name: string; about: string }> = {
+export const ENGINES: Record<string, { name: string; about: string }> = {
   cuda: { name: "For NVIDIA cards", about: "The quickest on an NVIDIA graphics card. A large download, with NVIDIA's own files in it." },
   vulkan: { name: "For any graphics card", about: "Works with AMD, Intel and NVIDIA cards. Without a card it uses the processor." },
   cpu: { name: "Processor only", about: "Leaves the graphics card alone. Slow with anything but small models." },
@@ -20,7 +20,7 @@ export function EngineSetup({ overview, settings, onProblem }: { overview: Overv
   if (!kinds.available) return overview.installed ? null : <p className="muted">Kyanite can only get the engine by itself on Windows. Choose a llama-server of your own in Settings, under Engine.</p>;
 
   const wanted = picked ?? (settings ? kinds.now : null) ?? kinds.fits;
-  const chosen = NAMES[wanted] ? wanted : kinds.fits;
+  const chosen = ENGINES[wanted] ? wanted : kinds.fits;
   const total = kinds.kinds.find((k) => k.id === chosen)?.size ?? 0;
   if (now.kind)
     return (
@@ -51,12 +51,12 @@ export function EngineSetup({ overview, settings, onProblem }: { overview: Overv
       <select value={chosen} onChange={(e) => setPicked(e.target.value)} aria-label="Kind of engine">
         {kinds.kinds.map((k) => (
           <option key={k.id} value={k.id}>
-            {NAMES[k.id].name}
+            {ENGINES[k.id].name}
             {k.id === kinds.fits ? " (fits your PC)" : ""}
           </option>
         ))}
       </select>
-      <p className="muted">{NAMES[chosen].about}</p>
+      <p className="muted">{ENGINES[chosen].about}</p>
       {now.problem && <p className="banner is-bad">{now.problem}</p>}
       <button className={`button${settings ? "" : " is-primary"}`} onClick={() => api.startEngineSetup(chosen).catch((e: Error) => onProblem(e.message))}>
         {now.problem ? "Try again" : same ? "Get it again" : "Get it"} ({size(total)})

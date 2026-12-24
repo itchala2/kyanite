@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EngineSetup } from "./components/EngineSetup";
 import { ChatList, type ListActions } from "./components/ChatList";
 import { ChatPanel } from "./components/ChatPanel";
@@ -19,12 +19,15 @@ import { changesFiles, fileKey, forPrism, mustAsk, SKILLS, skillNamed, WORK } fr
 import { Folder } from "./components/Folder";
 import { Presets } from "./components/Presets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { FirstSetup } from "./components/FirstSetup";
 import { UpdateBanner } from "./components/Updates";
 import { Tools } from "./components/Tools";
 import { opensGrandly, Startup } from "./components/Startup";
 import { dress, reveal } from "./lib/window";
 
 const LAST = "kyanite.model";
+/** Set once Kyanite was set up, or that was skipped. */
+const SET_UP = "kyanite.set-up";
 const keyOf = (model: { place: string; id: string }) => `${model.place}::${model.id}`;
 
 const SUM_UP =
@@ -763,6 +766,27 @@ export default function App() {
     return () => grown.disconnect();
   }, [answering, page]);
 
+  // Nothing but setting up until there is an engine and a model, unless Kyanite was clearly in use before.
+  const [setUp, setSetUp] = useState(() => !!POPPED || !!localStorage.getItem(SET_UP));
+  const known = !!overview && !!settings && got.things && got.lines;
+  const lacking = known && !lines.length && !settings.places.length && (!overview.installed || !models.some((m) => m.place === HERE));
+  const first = !setUp && (!known || lacking);
+  const wasFirst = useRef(false);
+  if (first && known) wasFirst.current = true;
+  /** It was being set up a moment ago, so the rest of the app comes in gently. */
+  const [arriving, setArriving] = useState(false);
+  const enter = () => {
+    localStorage.setItem(SET_UP, "1");
+    setSetUp(true);
+    if (!wasFirst.current) return;
+    setArriving(true);
+    setTimeout(() => setArriving(false), 800);
+  };
+  // Before it is drawn, so the app is not seen for a moment and then comes in.
+  useLayoutEffect(() => {
+    if (!setUp && known && !lacking) enter();
+  }, [setUp, known, lacking]);
+
   const empty = chat.messages.length === 0;
   const last = chat.messages.at(-1);
   const tools = useMemo(() => offered(chat, settings?.servers ?? [], servers, settings?.skills.auto ? skills : []), [chat, settings, servers, skills]);
@@ -778,8 +802,8 @@ export default function App() {
       )}
       <div className="shell">
         {IS_DESKTOP && <Titlebar title={POPPED ? chat.title : undefined} />}
-        <div className={`app${aside ? "" : " is-wide"}`}>
-          {aside && (
+        <div className={`app${aside && !first ? "" : " is-wide"}${first ? " is-first" : arriving ? " is-arriving" : ""}`}>
+          {aside && !first && (
             <nav className="sidebar">
               <div className="brand">
                 <Logo />
@@ -801,155 +825,160 @@ export default function App() {
             <div className={empty && page === "chat" ? "" : "is-behind"}>
               <LogoBackdrop />
             </div>
-            <header className="main-header">
-              {!POPPED && (
-                <button className="icon" onClick={() => setAside(!aside)} aria-label={aside ? "Hide the chat list" : "Show the chat list"}>
-                  ☰
-                </button>
-              )}
-              {page === "settings" ? (
-                <h1>Settings</h1>
-              ) : (
-                <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} />
-              )}
-              <i />
-              {page === "settings" ? (
-                <button className="button" onClick={() => setPage("chat")}>
-                  Back to the chat
-                </button>
-              ) : (
-                <>
-                  <Presets presets={settings?.presets ?? []} chat={chat} model={picked} onUse={usePreset} onKeep={(name) => changeSettings({ presets: [...(latestSettings.current?.presets ?? []), presetOf(chat, picked, name)] }).then((why) => why && tell(why))} onSettings={() => toSettings("presets")} />
-                  {IS_DESKTOP && !POPPED && (
-                    <button className="icon" disabled={busy === chat.id} onClick={() => void toWindow(openId)} aria-label="Open this chat in its own window" title="Open this chat in its own window">
-                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M6.5 3H4a1.5 1.5 0 0 0-1.5 1.5V12A1.5 1.5 0 0 0 4 13.5h7.5A1.5 1.5 0 0 0 13 12V9.500M9.500 2.500h4v4M13.200 2.800 7.500 8.500" />
-                      </svg>
+            {!first && (
+              <>
+                <header className="main-header">
+                  {!POPPED && (
+                    <button className="icon" onClick={() => setAside(!aside)} aria-label={aside ? "Hide the chat list" : "Show the chat list"}>
+                      ☰
                     </button>
                   )}
-                  <button className={`button${panel ? " is-on" : ""}`} onClick={() => setPanel(!panel)}>
-                    Chat settings
-                  </button>
-                </>
-              )}
-            </header>
-            {!reached && <p className="banner">Waiting for the app's own engine room to answer.</p>}
-            {problem && (
-              <p className="banner is-bad">
-                {problem}
-                <button onClick={() => setProblem(null)}>Dismiss</button>
-              </p>
-            )}
-            {overview && !POPPED && !(page === "settings" && tab === "update") && <UpdateBanner update={overview.update} waiting={writing} onProblem={tell} />}
-            {page === "settings" ? (
-              <SettingsPage settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onTab={setTab} onChange={changeSettings} onClose={() => setPage("chat")} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
-            ) : !has ? null : (
-              <>
-                <div
-                  className="messages"
-                  ref={scroller}
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-                  }}
-                >
-                  {empty ? (
-                    <div className="hello">
-                      {overview && !overview.installed && (!model || model.place === HERE) && <EngineSetup overview={overview} onProblem={setProblem} />}
-                      <h1>{model ? "Ready when you are" : "No models yet"}</h1>
-                      <p>
-                        {!model
-                          ? "Add the folder your .gguf model files are in, and they will show up in the list above."
-                          : model.place === HERE
-                            ? `${model.name} runs on this PC. Nothing you say leaves it.`
-                            : `${model.name} runs on ${model.placeLabel}.`}
-                      </p>
-                      {!model && (
-                        <button className="button is-primary" onClick={() => toSettings("models")}>
-                          Add a model folder
+                  {page === "settings" ? (
+                    <h1>Settings</h1>
+                  ) : (
+                    <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} />
+                  )}
+                  <i />
+                  {page === "settings" ? (
+                    <button className="button" onClick={() => setPage("chat")}>
+                      Back to the chat
+                    </button>
+                  ) : (
+                    <>
+                      <Presets presets={settings?.presets ?? []} chat={chat} model={picked} onUse={usePreset} onKeep={(name) => changeSettings({ presets: [...(latestSettings.current?.presets ?? []), presetOf(chat, picked, name)] }).then((why) => why && tell(why))} onSettings={() => toSettings("presets")} />
+                      {IS_DESKTOP && !POPPED && (
+                        <button className="icon" disabled={busy === chat.id} onClick={() => void toWindow(openId)} aria-label="Open this chat in its own window" title="Open this chat in its own window">
+                          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M6.5 3H4a1.5 1.5 0 0 0-1.5 1.5V12A1.5 1.5 0 0 0 4 13.5h7.5A1.5 1.5 0 0 0 13 12V9.500M9.500 2.500h4v4M13.200 2.800 7.500 8.500" />
+                          </svg>
                         </button>
                       )}
-                    </div>
-                  ) : (
-                    <div className="column" ref={column}>
-                      {chat.messages.map((message, n) => {
-                        const writing = n === chat.messages.length - 1 && busy === chat.id && message.role === "assistant";
-                        return [
-                          chat.condensed?.upTo === n && (
-                            <details key="condensed" className="condensed">
-                              <summary>Everything above is remembered as a summary</summary>
-                              <p>{chat.condensed.summary}</p>
-                              {idle && <button onClick={() => save(put(chat.id, (c) => ({ ...c, condensed: undefined })))}>Remember it word for word again</button>}
-                            </details>
-                          ),
-                          <Reply
-                            key={`${chat.id} ${n}`}
-                            message={message}
-                            n={n}
-                            last={n >= chat.messages.length - (message.role === "user" ? 2 : 1)}
-                            free={idle}
-                            writing={writing}
-                            loading={writing && stage === "loading"}
-                            act={act}
-                          />,
-                        ];
-                      })}
-                    </div>
-                  )}
-                </div>
-                <Composer
-                  key={chat.id}
-                  chatId={chat.id}
-                  ready={!!model && reached}
-                  sees={info ? info.sees : (model?.vision ?? null)}
-                  hears={info ? info.hears : model?.vision === false ? false : null}
-                  busy={busy === chat.id || condensing === chat.id}
-                  elsewhere={condensing ? "Condensing the chat" : busy && busy !== chat.id ? (asking ? "Another chat is waiting for your OK" : "Another chat is being answered") : null}
-                  prompts={settings?.prompts ?? []}
-                  skills={skills}
-                  folder={!!chat.work}
-                  onSkills={() => toSettings("skills")}
-                  onPrompts={() => toSettings("prompts")}
-                  onSend={(...what) => void send(...what).catch(tell)}
-                  onStop={() => halt.current?.abort()}
-                  controls={
-                    <>
-                      <Folder
-                        work={chat.work}
-                        recent={settings?.work.recent ?? []}
-                        usual={settings?.work.mode ?? "ask"}
-                        running={(overview?.running ?? []).filter((r) => r.chat === chat.id)}
-                        shaped={!!chat.format}
-                        onChange={(work) => {
-                          changeChat({ work });
-                          if (!work) return;
-                          const recent = [work.folder, ...(settings?.work.recent ?? []).filter((f) => f !== work.folder)].slice(0, 8);
-                          if (settings && recent.join() !== settings.work.recent.join()) void changeSettings({ work: { ...settings.work, recent } });
-                        }}
-                        onStop={(id) => api.stopCommand(chat.id, id).then(() => lookNow.current()).catch(tell)}
-                        onError={tell}
-                      />
-                      <Effort effort={chat.effort} info={info} local={local} onPick={(effort) => changeChat({ effort })} />
-                      <Tools on={chat.tools} servers={settings?.servers ?? []} states={servers} info={info} onChange={(tools) => changeChat({ tools })} onSettings={() => toSettings("tools")} />
+                      <button className={`button${panel ? " is-on" : ""}`} onClick={() => setPanel(!panel)}>
+                        Chat settings
+                      </button>
                     </>
-                  }
-                  meter={
-                    <Context
-                      chat={chat}
-                      tools={tools}
-                      model={model?.place === HERE ? model.id : null}
-                      ready={loaded}
-                      size={size}
-                      writing={busy === chat.id ? (last?.stats?.tokens ?? 0) : null}
-                      condensing={!!condensing}
-                      onCondense={condense}
+                  )}
+                </header>
+                {!reached && <p className="banner">Waiting for the app's own engine room to answer.</p>}
+                {problem && (
+                  <p className="banner is-bad">
+                    {problem}
+                    <button onClick={() => setProblem(null)}>Dismiss</button>
+                  </p>
+                )}
+                {overview && !POPPED && !(page === "settings" && tab === "update") && <UpdateBanner update={overview.update} waiting={writing} onProblem={tell} />}
+                {page === "settings" ? (
+                  <SettingsPage settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onTab={setTab} onChange={changeSettings} onClose={() => setPage("chat")} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
+                ) : !has ? null : (
+                  <>
+                    <div
+                      className="messages"
+                      ref={scroller}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                      }}
+                    >
+                      {empty ? (
+                        <div className="hello">
+                          {overview && !overview.installed && (!model || model.place === HERE) && <EngineSetup overview={overview} onProblem={setProblem} />}
+                          <h1>{model ? "Ready when you are" : "No models yet"}</h1>
+                          <p>
+                            {!model
+                              ? "Add the folder your .gguf model files are in, and they will show up in the list above."
+                              : model.place === HERE
+                                ? `${model.name} runs on this PC. Nothing you say leaves it.`
+                                : `${model.name} runs on ${model.placeLabel}.`}
+                          </p>
+                          {!model && (
+                            <button className="button is-primary" onClick={() => toSettings("models")}>
+                              Add a model folder
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="column" ref={column}>
+                          {chat.messages.map((message, n) => {
+                            const writing = n === chat.messages.length - 1 && busy === chat.id && message.role === "assistant";
+                            return [
+                              chat.condensed?.upTo === n && (
+                                <details key="condensed" className="condensed">
+                                  <summary>Everything above is remembered as a summary</summary>
+                                  <p>{chat.condensed.summary}</p>
+                                  {idle && <button onClick={() => save(put(chat.id, (c) => ({ ...c, condensed: undefined })))}>Remember it word for word again</button>}
+                                </details>
+                              ),
+                              <Reply
+                                key={`${chat.id} ${n}`}
+                                message={message}
+                                n={n}
+                                last={n >= chat.messages.length - (message.role === "user" ? 2 : 1)}
+                                free={idle}
+                                writing={writing}
+                                loading={writing && stage === "loading"}
+                                act={act}
+                              />,
+                            ];
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <Composer
+                      key={chat.id}
+                      chatId={chat.id}
+                      ready={!!model && reached}
+                      sees={info ? info.sees : (model?.vision ?? null)}
+                      hears={info ? info.hears : model?.vision === false ? false : null}
+                      busy={busy === chat.id || condensing === chat.id}
+                      elsewhere={condensing ? "Condensing the chat" : busy && busy !== chat.id ? (asking ? "Another chat is waiting for your OK" : "Another chat is being answered") : null}
+                      prompts={settings?.prompts ?? []}
+                      skills={skills}
+                      folder={!!chat.work}
+                      onSkills={() => toSettings("skills")}
+                      onPrompts={() => toSettings("prompts")}
+                      onSend={(...what) => void send(...what).catch(tell)}
+                      onStop={() => halt.current?.abort()}
+                      controls={
+                        <>
+                          <Folder
+                            work={chat.work}
+                            recent={settings?.work.recent ?? []}
+                            usual={settings?.work.mode ?? "ask"}
+                            running={(overview?.running ?? []).filter((r) => r.chat === chat.id)}
+                            shaped={!!chat.format}
+                            onChange={(work) => {
+                              changeChat({ work });
+                              if (!work) return;
+                              const recent = [work.folder, ...(settings?.work.recent ?? []).filter((f) => f !== work.folder)].slice(0, 8);
+                              if (settings && recent.join() !== settings.work.recent.join()) void changeSettings({ work: { ...settings.work, recent } });
+                            }}
+                            onStop={(id) => api.stopCommand(chat.id, id).then(() => lookNow.current()).catch(tell)}
+                            onError={tell}
+                          />
+                          <Effort effort={chat.effort} info={info} local={local} onPick={(effort) => changeChat({ effort })} />
+                          <Tools on={chat.tools} servers={settings?.servers ?? []} states={servers} info={info} onChange={(tools) => changeChat({ tools })} onSettings={() => toSettings("tools")} />
+                        </>
+                      }
+                      meter={
+                        <Context
+                          chat={chat}
+                          tools={tools}
+                          model={model?.place === HERE ? model.id : null}
+                          ready={loaded}
+                          size={size}
+                          writing={busy === chat.id ? (last?.stats?.tokens ?? 0) : null}
+                          condensing={!!condensing}
+                          onCondense={condense}
+                        />
+                      }
                     />
-                  }
-                />
-                {panel && <ChatPanel chat={chat} local={local} skills={skills} words={withWords} onError={tell} onClose={() => setPanel(false)} onChange={changeChat} />}
+                    {panel && <ChatPanel chat={chat} local={local} skills={skills} words={withWords} onError={tell} onClose={() => setPanel(false)} onChange={changeChat} />}
+                  </>
+                )}
               </>
             )}
           </main>
+          {first && known && <FirstSetup overview={overview} settings={settings} models={models.filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
         </div>
       </div>
     </>
