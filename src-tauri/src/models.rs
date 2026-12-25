@@ -1,6 +1,7 @@
 //! The model files on this computer. Nothing here knows any model by name: a model is any
 //! `.gguf` file in the chosen folders, and it can see pictures if an `mmproj` file sits beside it.
-//! Add-ons for models (LoRAs) are `.gguf` files too, and are told apart by what the file says of itself.
+//! Models as their makers put them out (safetensors) are found too, only to say what they need: the
+//! engine cannot read them. Add-ons for models (LoRAs) are `.gguf` files too, and are told apart by what the file says of itself.
 
 use serde::Serialize;
 use std::{collections::HashMap, fs, io::{self, BufReader, Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Mutex, time::SystemTime};
@@ -26,6 +27,21 @@ pub struct Lora {
     pub family: String,
     /// The model it was made for, when its file says.
     pub base: String,
+}
+
+/// A chat model in the safetensors format: a folder with its files and a `config.json`. It cannot be
+/// loaded, so it is kept apart from the models that can.
+#[derive(Clone, Serialize, Debug, PartialEq)]
+pub struct Raw {
+    /// Its folder.
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub files: usize,
+    pub family: String,
+    /// How many tokens it was made to take, when it says.
+    pub context: Option<u64>,
+    pub sees: bool,
 }
 
 /// What is needed out of the start of a model file.
@@ -137,11 +153,35 @@ fn shard(stem: &str) -> Option<(&str, u32)> {
 pub struct Found {
     pub models: Vec<Model>,
     pub loras: Vec<Lora>,
+    pub raw: Vec<Raw>,
+}
+
+/// Families made the same way that do not chat: they listen, or read the words for picture models.
+const NO_CHAT: [&str; 4] = ["whisper", "t5", "mt5", "umt5"];
+
+/// The model a folder with safetensors files in it holds, if it is one to chat with. Loose files,
+/// picture models and add-ons have no such `config.json`.
+fn raw(folder: &Path, files: usize, size: u64) -> Option<Raw> {
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("config.json")).ok()?).ok()?;
+    let family = config["model_type"].as_str().unwrap_or_default().to_owned();
+    let writes = |a: &serde_json::Value| a.as_str().is_some_and(|a| a.contains("ForCausalLM") || a.contains("ForConditionalGeneration"));
+    if NO_CHAT.contains(&family.as_str()) || !config["architectures"].as_array()?.iter().any(writes) {
+        return None;
+    }
+    // Hugging Face's own tools keep a model as `models--maker--name/snapshots/<numbers>`.
+    let called = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let name = match folder.parent().filter(|p| p.ends_with("snapshots")).and_then(Path::parent).and_then(called) {
+        Some(kept) => kept.rsplit("--").next().unwrap_or_default().to_owned(),
+        None => called(folder)?,
+    };
+    let context = config["text_config"]["max_position_embeddings"].as_u64().or(config["max_position_embeddings"].as_u64());
+    Some(Raw { id: folder.to_string_lossy().into_owned(), name, size, files, family, context, sees: config["vision_config"].is_object() })
 }
 
 fn look(folder: &Path, depth: u8, out: &mut Found) {
     let Ok(entries) = fs::read_dir(folder) else { return };
     let mut files = vec![];
+    let (mut parts, mut weight) = (0, 0);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -152,7 +192,13 @@ fn look(folder: &Path, depth: u8, out: &mut Found) {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             files.push((path, stem, size));
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors")) {
+            parts += 1;
+            weight += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         }
+    }
+    if parts > 0 {
+        out.raw.extend(raw(folder, parts, weight));
     }
     files.sort();
     let is_eyes = |stem: &str| stem.to_lowercase().contains("mmproj");
@@ -186,6 +232,8 @@ pub fn find(folders: &[String]) -> Found {
     out.models.dedup_by(|a, b| a.id == b.id);
     out.loras.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
     out.loras.dedup_by(|a, b| a.path == b.path);
+    out.raw.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    out.raw.dedup_by(|a, b| a.id == b.id);
     out
 }
 
@@ -206,6 +254,30 @@ mod tests {
         let found = find(&[folder.clone(), folder]).models;
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.iter().map(|m| (m.name.as_str(), m.size, m.eyes.is_some())).collect::<Vec<_>>(), [("big-Q4", 15, true), ("small", 3, false)]);
+    }
+
+    #[test]
+    fn safetensors_to_chat_with_are_found_and_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("kyanite-core-raw-{}", std::process::id()));
+        let make = |at: &str, config: &str, files: &[&str]| {
+            fs::create_dir_all(dir.join(at)).unwrap();
+            if !config.is_empty() {
+                fs::write(dir.join(at).join("config.json"), config).unwrap();
+            }
+            files.iter().for_each(|f| fs::write(dir.join(at).join(f), [0; 4]).unwrap());
+        };
+        make("Big-1", r#"{"architectures":["BigForConditionalGeneration"],"model_type":"big","text_config":{"max_position_embeddings":1048576},"vision_config":{}}"#, &["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]);
+        make("models--maker--Small-2B/snapshots/0a1b", r#"{"architectures":["SmallForCausalLM"],"model_type":"small","max_position_embeddings":4096}"#, &["model.safetensors"]);
+        make("words", r#"{"architectures":["T5ForConditionalGeneration"],"model_type":"t5"}"#, &["model.safetensors"]);
+        make("pictures", "", &["dream.safetensors"]);
+        make("unread", "not json", &["model.safetensors"]);
+        make("empty", r#"{"architectures":["SmallForCausalLM"]}"#, &[]);
+        let folder = dir.to_string_lossy().into_owned();
+        let found = find(&[folder.clone(), folder]);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(found.models.is_empty() && found.loras.is_empty());
+        let seen: Vec<_> = found.raw.iter().map(|r| (r.name.as_str(), r.size, r.files, r.context, r.sees)).collect();
+        assert_eq!(seen, [("Big-1", 8, 2, Some(1048576), true), ("Small-2B", 4, 1, Some(4096), false)]);
     }
 
     #[test]

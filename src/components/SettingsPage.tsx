@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { UpdateSettings } from "./Updates";
 import { EngineSetup } from "./EngineSetup";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
-import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning } from "../lib/api";
+import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning, usable } from "../lib/api";
 import { usePref } from "../lib/prefs";
 import { MODES } from "../lib/work";
 import type { ListActions } from "./ChatList";
@@ -11,6 +11,7 @@ import { Advanced, Area, Field, Picks, Row, Switch, whole } from "./Fields";
 import { Icon } from "./Icons";
 import { LoadedModel, Loras } from "./LoadedModel";
 import { Logo } from "./Logo";
+import { RawModel } from "./RawModel";
 import { ShareSettings } from "./ShareSettings";
 import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
@@ -115,9 +116,10 @@ export function SettingsPage({
   const shown = groups.flatMap((g) => g.tabs);
   const at = shown.find((t) => t.id === tab) ?? shown[0];
   const here = models.filter((m) => m.place === HERE);
+  const can = usable(models);
   const page: Record<Tab, () => ReactNode> = {
     chats: () => <NewChats settings={settings!} change={change} />,
-    presets: () => <PresetList settings={settings!} models={models} servers={settings!.servers} shelves={shelves} change={change} />,
+    presets: () => <PresetList settings={settings!} models={can} servers={settings!.servers} shelves={shelves} change={change} />,
     models: () => <Models settings={settings!} overview={overview} models={here} loras={loras} change={change} onProblem={setProblem} />,
     defaults: () => <Defaults settings={settings!} change={change} />,
     tools: () => <ToolSettings settings={settings!} states={servers} change={change} />,
@@ -317,7 +319,7 @@ function Models({ settings, overview, models, loras, change, onProblem }: { sett
     <>
       <LoadedModel overview={overview} models={models} onProblem={onProblem} />
       <div className="card">
-        <Row wide title="Model folders" about="Every .gguf file in them is a model. Removing a folder here deletes nothing.">
+        <Row wide title="Model folders" about="Every .gguf file in them is a model. Safetensors models show up too, but can't be run yet. Removing a folder here deletes nothing.">
           {settings.model_folders.map((folder) => (
             <div key={folder} className="row">
               <code>{folder}</code>
@@ -339,7 +341,7 @@ function Models({ settings, overview, models, loras, change, onProblem }: { sett
       </div>
       <h3>Each model</h3>
       {models.length === 0 && <p className="muted">No models found in those folders yet.</p>}
-      {models.map((m) => {
+      {usable(models).map((m) => {
         const t = settings.tuning[m.id] ?? UNTUNED;
         return (
           <details key={m.id} className="card">
@@ -363,6 +365,18 @@ function Models({ settings, overview, models, loras, change, onProblem }: { sett
           </details>
         );
       })}
+      {models
+        .filter((m) => m.raw)
+        .map((m) => (
+          <details key={m.id} className="card">
+            <summary>
+              {m.name} <small className="muted">needs a GGUF version</small>
+            </summary>
+            <div className="raw-model">
+              <RawModel model={m} onError={(why) => onProblem(why instanceof Error ? why.message : String(why))} />
+            </div>
+          </details>
+        ))}
       <p className="muted">A change here is used the next time you say something to that model. It is loaded again first.</p>
     </>
   );

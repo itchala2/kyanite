@@ -1,7 +1,8 @@
 // Makes everything a new version of Kyanite needs. `npm run installer`.
 //
 // It ends up in src-tauri/target/release/publish, and all of it goes in the release on GitHub:
-// - Kyanite_<version>_x64-setup.exe: what people download
+// - Kyanite_x64-setup.exe: what people download. Never rename it: the download button in the README
+//   goes to the file of this name in the newest release
 // - Kyanite_<version>_update.exe: the same without speech-to-text, which Kyanite updates itself with
 // - latest.json: tells every Kyanite out there which version is the newest
 //
@@ -54,13 +55,14 @@ const made = join(release, "bundle/nsis", `Kyanite_${version}_x64-setup.exe`);
 const publish = join(release, "publish");
 rmSync(publish, { recursive: true, force: true });
 mkdirSync(publish, { recursive: true });
-copyFileSync(made, join(publish, `Kyanite_${version}_x64-setup.exe`));
+const setup = join(publish, "Kyanite_x64-setup.exe");
+copyFileSync(made, setup);
 // The same program packed again, without what does not change.
 const tauri = "node_modules/@tauri-apps/cli/tauri.js";
 run(process.execPath, [tauri, "bundle", "--bundles", "nsis", "--config", JSON.stringify({ bundle: { windows: { nsis: { installerHooks: "installer/update.nsh" } } } })], env);
 const small = join(publish, `Kyanite_${version}_update.exe`);
 copyFileSync(made, small);
-copyFileSync(join(publish, `Kyanite_${version}_x64-setup.exe`), made);
+copyFileSync(setup, made);
 run(process.execPath, [tauri, "signer", "sign", "--private-key-path", KEY, "--password", process.env.KYANITE_UPDATE_KEY_PASSWORD ?? "", "--app-version", version, small]);
 const url = from.replace("/latest/download/latest.json", `/download/v${version}/Kyanite_${version}_update.exe`);
 const signature = readFileSync(`${small}.sig`, "utf8");

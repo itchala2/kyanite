@@ -175,7 +175,9 @@ fn with_key(request: reqwest::RequestBuilder, place: &Place) -> reqwest::Request
 
 fn local_models(settings: &Settings) -> Value {
     let found = models::find(&settings.model_folders);
-    let models: Vec<Value> = found.models.into_iter().map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some(), "family": m.family })).collect();
+    let mut models: Vec<Value> = found.models.into_iter().map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some(), "family": m.family })).collect();
+    // Shown after the rest, and only to look at: nothing that loads a model knows of them.
+    models.extend(found.raw.into_iter().map(|r| json!({ "place": HERE, "placeLabel": "This PC", "id": r.id, "name": r.name, "size": r.size, "vision": r.sees, "family": r.family, "raw": { "files": r.files, "context": r.context } })));
     json!({ "models": models, "loras": found.loras, "offline": [] })
 }
 
@@ -323,7 +325,7 @@ async fn storage() -> Answer {
     aside(|| {
         let of = |name: &str| store::weight(&store::root().join(name));
         let found = models::find(&store::settings().model_folders);
-        let models: u64 = found.models.iter().map(|m| m.size).chain(found.loras.iter().map(|l| l.size)).sum();
+        let models: u64 = found.models.iter().map(|m| m.size).chain(found.loras.iter().map(|l| l.size)).chain(found.raw.iter().map(|r| r.size)).sum();
         Ok(json!({ "chats": of("chats"), "undo": of("undo"), "engine": of("engine"), "speech": of("speech"), "skills": of("skills"), "files": of("files"), "models": models }))
     })
     .await

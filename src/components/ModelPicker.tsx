@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type EngineStatus, HERE, type Model } from "../lib/api";
-
-const size = (bytes: number) => (bytes < 1e9 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
+import { size } from "../lib/chats";
 
 export function ModelPicker({
   models,
@@ -76,7 +75,13 @@ export function ModelPicker({
         <span>{picked?.name ?? "No model"}</span>
         <i className={open ? "is-open" : ""} />
       </button>
-      {picked?.place === HERE && (
+      {picked?.raw && (
+        <span className="pill">
+          <span className="pill-dot" />
+          needs a GGUF version
+        </span>
+      )}
+      {picked?.place === HERE && !picked.raw && (
         <span className={`pill is-${spinning ? "loading" : mine}`}>
           {spinning ? (
             <button className="spinner" onClick={unload} disabled={sent} aria-label="Loading. Press to stop" />
@@ -107,7 +112,7 @@ export function ModelPicker({
                   >
                     <span>{m.name}</span>
                     <small>
-                      {m.vision ? "sees pictures · " : ""}
+                      {m.raw ? "needs a GGUF version · " : m.vision ? "sees pictures · " : ""}
                       {m.size ? size(m.size) : ""}
                     </small>
                   </button>

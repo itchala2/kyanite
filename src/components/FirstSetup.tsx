@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type EngineKinds, type Model, type Overview, type Settings } from "../lib/api";
+import { api, type EngineKinds, type Model, type Overview, type Settings, usable } from "../lib/api";
 import { size } from "../lib/chats";
 import { ENGINES } from "./EngineSetup";
 
@@ -12,6 +12,8 @@ export function FirstSetup({ overview, settings, models, change, onSkip }: { ove
   const [picked, setPicked] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   /** The folder just added had nothing in it. */
+  /** Nothing in the folder but models the engine cannot read. */
+  const [raw, setRaw] = useState(false);
   const [bare, setBare] = useState(false);
   const { kind, done, total, unpacking, problem } = overview.setup;
   useEffect(() => {
@@ -45,7 +47,10 @@ export function FirstSetup({ overview, settings, models, change, onSkip }: { ove
       if (!path) return;
       const why = settings.model_folders.includes(path) ? null : await change({ model_folders: [...settings.model_folders, path] });
       setWrong(why);
-      if (!why) setBare(!(await api.modelsHere()).models.length);
+      if (why) return;
+      const found = (await api.modelsHere()).models;
+      setBare(!usable(found).length);
+      setRaw(found.some((m) => m.raw));
     } catch (e) {
       setWrong((e as Error).message);
     }
@@ -113,7 +118,7 @@ export function FirstSetup({ overview, settings, models, change, onSkip }: { ove
           </p>
         ) : (
           <div className="first-row">
-            <span>{bare ? "There are no .gguf files in that folder." : "Add the folder your .gguf model files are in."}</span>
+            <span>{bare ? (raw ? "Those models are safetensors. Kyanite needs GGUF versions of them." : "There are no .gguf files in that folder.") : "Add the folder your .gguf model files are in."}</span>
             <button className="button" onClick={() => void addFolder()}>
               {bare ? "Add another folder" : "Add your models"}
             </button>

@@ -11,7 +11,8 @@ import { ModelPicker } from "./components/ModelPicker";
 import { type Actions, Reply } from "./components/Reply";
 import { SettingsPage, type Tab } from "./components/SettingsPage";
 import { IS_DESKTOP, Titlebar } from "./components/Titlebar";
-import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take } from "./lib/api";
+import { RawModel } from "./components/RawModel";
+import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take, usable } from "./lib/api";
 import { alterCall, asMarkdown, blank, copy, nameFor, presetOf, taken, takesOf, whole } from "./lib/chats";
 import { asOffered, isPrism, offered, type Offered, ruleFor } from "./lib/tools";
 import { bringForward, chatWindows, onNews, popOut, POPPED, tellWindows, windowOf } from "./lib/windows";
@@ -82,6 +83,8 @@ export default function App() {
   const model = models.find((m) => keyOf(m) === picked) ?? null;
   const engine = overview?.engine;
   const stage = engine?.stage;
+  /** Picked, and one that can answer. */
+  const able = !!model && !model.raw;
   const local = !model || model.place === HERE;
   const loaded = !!model && model.place === HERE && stage === "ready" && engine?.model === model.id;
   const info = loaded ? engine!.info : null;
@@ -95,7 +98,7 @@ export default function App() {
   free.current = settings?.skills.auto ? skills : [];
 
   /** How many tokens the picked model can take. null: nobody has said. */
-  const size = !model ? null : loaded ? (info?.context ?? null) : model.place === HERE ? (settings?.tuning[model.id]?.context ?? settings?.context ?? null) : null;
+  const size = !model || model.raw ? null : loaded ? (info?.context ?? null) : model.place === HERE ? (settings?.tuning[model.id]?.context ?? settings?.context ?? null) : null;
 
   const tell = (why: unknown) => setProblem(why instanceof Error ? why.message : String(why));
   const words = useRef(find);
@@ -116,7 +119,10 @@ export default function App() {
           setModels(found.models);
           setOffline(found.offline);
           setLoras(found.loras);
-          setPicked((now) => (found.models.some((m) => keyOf(m) === now) ? now : found.models[0] ? keyOf(found.models[0]) : now));
+          setPicked((now) => {
+            const other = usable(found.models)[0];
+            return found.models.some((m) => keyOf(m) === now) || !other ? now : keyOf(other);
+          });
         })
         .catch(() => {}),
     [],
@@ -419,7 +425,7 @@ export default function App() {
 
   /** Has the picked model answer the chat as it stands. `takes` are the replies it already gave to the same thing. */
   const answer = async (id: string, takes: Take[] = []) => {
-    if (!model || running.current) return;
+    if (!model || model.raw || running.current) return;
     const stop = new AbortController();
     halt.current = stop;
     running.current = id;
@@ -614,7 +620,7 @@ export default function App() {
       const { system, effort, temperature, maxTokens, sampling, stop, format, tools } = preset;
       const given = await withWords(all);
       changeChat({ system, effort, temperature, maxTokens, sampling: { ...blank().sampling, ...sampling }, stop, format, tools, skills: given });
-      if (preset.model && models.some((m) => keyOf(m) === preset.model)) setPicked(preset.model);
+      if (preset.model && usable(models).some((m) => keyOf(m) === preset.model)) setPicked(preset.model);
       else if (preset.model) tell(`The model of ${preset.name} is not here now, so the one picked stays.`);
     } catch (why) {
       tell(why);
@@ -632,7 +638,7 @@ export default function App() {
   };
 
   const condense = async () => {
-    if (!model || running.current) return;
+    if (!model || model.raw || running.current) return;
     const id = openId;
     const asked = latest.current[id];
     // The last exchange stays word for word.
@@ -769,7 +775,7 @@ export default function App() {
   // Nothing but setting up until there is an engine and a model, unless Kyanite was clearly in use before.
   const [setUp, setSetUp] = useState(() => !!POPPED || !!localStorage.getItem(SET_UP));
   const known = !!overview && !!settings && got.things && got.lines;
-  const lacking = known && !lines.length && !settings.places.length && (!overview.installed || !models.some((m) => m.place === HERE));
+  const lacking = known && !lines.length && !settings.places.length && (!overview.installed || !usable(models).some((m) => m.place === HERE));
   const first = !setUp && (!known || lacking);
   const wasFirst = useRef(false);
   if (first && known) wasFirst.current = true;
@@ -790,7 +796,7 @@ export default function App() {
   const empty = chat.messages.length === 0;
   const last = chat.messages.at(-1);
   const tools = useMemo(() => offered(chat, settings?.servers ?? [], servers, settings?.skills.auto ? skills : []), [chat, settings, servers, skills]);
-  const idle = !busy && !condensing && !!model;
+  const idle = !busy && !condensing && able;
   return (
     <>
       {opening && (
@@ -882,14 +888,20 @@ export default function App() {
                       {empty ? (
                         <div className="hello">
                           {overview && !overview.installed && (!model || model.place === HERE) && <EngineSetup overview={overview} onProblem={setProblem} />}
-                          <h1>{model ? "Ready when you are" : "No models yet"}</h1>
-                          <p>
-                            {!model
-                              ? "Add the folder your .gguf model files are in, and they will show up in the list above."
-                              : model.place === HERE
-                                ? `${model.name} runs on this PC. Nothing you say leaves it.`
-                                : `${model.name} runs on ${model.placeLabel}.`}
-                          </p>
+                          <h1>{!model ? "No models yet" : model.raw ? model.name : "Ready when you are"}</h1>
+                          {model?.raw ? (
+                            <RawModel model={model} onError={tell} />
+                          ) : (
+                            <p>
+                              {!model
+                                ? models.length
+                                  ? "The models in your folders are safetensors, which Kyanite can't run yet. Pick one in the list above to see what it needs."
+                                  : "Add the folder your .gguf model files are in, and they will show up in the list above."
+                                : model.place === HERE
+                                  ? `${model.name} runs on this PC. Nothing you say leaves it.`
+                                  : `${model.name} runs on ${model.placeLabel}.`}
+                            </p>
+                          )}
                           {!model && (
                             <button className="button is-primary" onClick={() => toSettings("models")}>
                               Add a model folder
@@ -926,7 +938,7 @@ export default function App() {
                     <Composer
                       key={chat.id}
                       chatId={chat.id}
-                      ready={!!model && reached}
+                      ready={able && reached}
                       sees={info ? info.sees : (model?.vision ?? null)}
                       hears={info ? info.hears : model?.vision === false ? false : null}
                       busy={busy === chat.id || condensing === chat.id}
@@ -963,7 +975,7 @@ export default function App() {
                         <Context
                           chat={chat}
                           tools={tools}
-                          model={model?.place === HERE ? model.id : null}
+                          model={able && model?.place === HERE ? model.id : null}
                           ready={loaded}
                           size={size}
                           writing={busy === chat.id ? (last?.stats?.tokens ?? 0) : null}
@@ -978,7 +990,7 @@ export default function App() {
               </>
             )}
           </main>
-          {first && known && <FirstSetup overview={overview} settings={settings} models={models.filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
+          {first && known && <FirstSetup overview={overview} settings={settings} models={usable(models).filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
         </div>
       </div>
     </>

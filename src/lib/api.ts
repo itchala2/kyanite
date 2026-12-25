@@ -19,7 +19,13 @@ export interface Model {
   vision: boolean | null;
   /** What its file says it is made like. Empty, or left out, when that is not known. */
   family?: string;
+  /** In the safetensors format, which the engine cannot read: it can be looked at and not used. */
+  raw?: { files: number; context: number | null };
 }
+
+/** The models that can be talked to. */
+export const usable = (models: Model[]) => models.filter((m) => !m.raw);
+
 
 /** An add-on for a model. */
 export interface Lora {
