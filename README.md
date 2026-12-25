@@ -6,7 +6,7 @@
 
 **Desktop app for local AI chat and agents**
 
-[Download for Windows](https://github.com/itchala2/kyanite/releases/latest)
+[Download for Windows](https://github.com/itchala2/kyanite/releases/latest/download/Kyanite_x64-setup.exe)
 
 </div>
 
