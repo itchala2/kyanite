@@ -2,18 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { api, type EngineKinds, type Model, type Overview, type Settings, usable } from "../lib/api";
 import { size } from "../lib/chats";
 import { ENGINES } from "./EngineSetup";
+import { Fetching } from "./Explore";
 
 const STOPPED = "kyanite.first-stopped";
 
 /** All there is to see the first time: the engine getting itself, and where the models are. */
-export function FirstSetup({ overview, settings, models, change, onSkip }: { overview: Overview; settings: Settings; models: Model[]; change: (part: Partial<Settings>) => Promise<string | null>; onSkip: () => void }) {
+export function FirstSetup({ overview, settings, models, change, onSkip, onFind, onLook }: { overview: Overview; settings: Settings; models: Model[]; change: (part: Partial<Settings>) => Promise<string | null>; onSkip: () => void; onFind: () => void; onLook: () => Promise<unknown> }) {
   const [kinds, setKinds] = useState<EngineKinds | null>(null);
   const [stopped, setStopped] = useState(() => !!localStorage.getItem(STOPPED));
   const [picked, setPicked] = useState<string | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
-  /** The folder just added had nothing in it. */
   /** Nothing in the folder but models the engine cannot read. */
   const [raw, setRaw] = useState(false);
+  /** The folder just added had nothing in it. */
   const [bare, setBare] = useState(false);
   const { kind, done, total, unpacking, problem } = overview.setup;
   useEffect(() => {
@@ -118,12 +119,16 @@ export function FirstSetup({ overview, settings, models, change, onSkip }: { ove
           </p>
         ) : (
           <div className="first-row">
-            <span>{bare ? (raw ? "Those models are safetensors. Kyanite needs GGUF versions of them." : "There are no .gguf files in that folder.") : "Add the folder your .gguf model files are in."}</span>
+            <span>{bare ? (raw ? "Those models are safetensors. Kyanite needs GGUF versions of them." : "There are no .gguf files in that folder.") : "Now a model. Get one here, or add the folder yours are in."}</span>
+            <button className={`button${overview.downloads.length ? "" : " is-primary"}`} onClick={onFind}>
+              Find a model
+            </button>
             <button className="button" onClick={() => void addFolder()}>
-              {bare ? "Add another folder" : "Add your models"}
+              {bare ? "Add another folder" : "Add a folder"}
             </button>
           </div>
         )}
+        <Fetching downloads={overview.downloads} onLook={onLook} onError={(e) => setWrong((e as Error).message)} onShow={onFind} />
       </div>
       <button className="first-skip" onClick={onSkip}>
         Skip for now

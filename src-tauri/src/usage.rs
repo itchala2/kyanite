@@ -84,6 +84,71 @@ async fn cards(engine: &Path) -> Vec<(String, u64)> {
     cards
 }
 
+/// The memory of the graphics card, as Windows wrote it down. For before there is an engine to ask.
+/// One that shares ordinary memory has only a little of its own.
+fn card_noted() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RRF_RT_REG_QWORD};
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let name = wide("HardwareInformation.qwMemorySize");
+        let of = |n: u32| {
+            let key = wide(&format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{n:04}"));
+            let (mut size, mut room) = (0u64, 8u32);
+            // SAFETY: both names end in a zero, and `room` says how large the number it fills is.
+            let said = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_QWORD | RRF_RT_REG_BINARY, std::ptr::null_mut(), (&mut size as *mut u64).cast(), &mut room) };
+            if said == 0 { size } else { 0 }
+        };
+        (0..10).map(of).max().unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// All the ordinary memory of this PC.
+fn memory() -> u64 {
+    #[cfg(windows)]
+    // SAFETY: the struct says how big it is.
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut about: MEMORYSTATUSEX = std::mem::zeroed();
+        about.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut about) != 0 { about.ullTotalPhys } else { 0 }
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// The room left on the drive a folder is on. The folder itself need not be there yet.
+pub fn room(folder: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let there = folder.ancestors().find(|p| p.is_dir())?;
+        let wide: Vec<u16> = there.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0;
+        // SAFETY: the name ends in a zero, and what is not wanted may be null.
+        let said = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (said != 0).then_some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
+/// What this PC has to run models with, in bytes.
+pub async fn about(engine: Option<&Path>) -> Value {
+    let known = match engine {
+        Some(engine) => cards(engine).await,
+        None => vec![],
+    };
+    // Cards the engine cannot use are of no use here either.
+    let card = if engine.is_some() { known.iter().map(|(_, size)| size).sum() } else { card_noted() };
+    json!({ "card": card, "memory": memory() })
+}
+
 /// What the engine with this process id takes, and what there is.
 pub async fn look(pid: Option<u32>, engine: Option<&Path>) -> Value {
     let cards = match engine {

@@ -141,12 +141,12 @@ fn known(path: &Path) -> Said {
     said
 }
 
-/// `name-00001-of-00003` → (`name`, 1).
-fn shard(stem: &str) -> Option<(&str, u32)> {
+/// `name-00001-of-00003` → (`name`, 1, 3).
+pub fn part(stem: &str) -> Option<(&str, u32, u32)> {
     let (front, total) = stem.rsplit_once("-of-")?;
     let (name, number) = front.rsplit_once('-')?;
-    let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(total) && digits(number)).then(|| (name, number.parse().unwrap_or(0)))
+    let digits = |s: &str| if s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None };
+    Some((name, digits(number)?, digits(total)?))
 }
 
 #[derive(Default)]
@@ -207,9 +207,9 @@ fn look(folder: &Path, depth: u8, out: &mut Found) {
         if is_eyes(stem) {
             continue;
         }
-        let (name, size) = match shard(stem) {
+        let (name, size) = match part(stem) {
             // The first part stands for the whole model; the engine finds the others itself.
-            Some((name, 1)) => (name, files.iter().filter(|(_, s, _)| shard(s).is_some_and(|(n, _)| n == name)).map(|f| f.2).sum()),
+            Some((name, 1, _)) => (name, files.iter().filter(|(_, s, _)| part(s).is_some_and(|(n, ..)| n == name)).map(|f| f.2).sum()),
             Some(_) => continue,
             None => (stem.as_str(), *size),
         };

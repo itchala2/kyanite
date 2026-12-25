@@ -18,6 +18,7 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 
 **Chat**
 - Runs `.gguf` models with [llama.cpp](https://github.com/ggml-org/llama.cpp). Kyanite downloads the right build of llama.cpp for your graphics card, so there's nothing to set up.
+- Finds and downloads models from Hugging Face, and tells you before you download whether one will run fast on your PC.
 - Takes pictures, PDFs, Office files, code and more. Whether a model can see pictures depends on the model.
 - Talk as well as type. Speech-to-text runs on your PC too, in English, and you can use a speech model of your own for other languages.
 - Shows how full the model's memory is, and can condense a long chat so it can go on.
@@ -53,6 +54,7 @@ The release also has a file that ends in `update.exe`. Kyanite uses that one to 
 Your chats, files and settings stay on your PC, in the `.kyanite-core` folder in your user folder. There is no tracking. Kyanite goes online for:
 
 - the engine, once, from llama.cpp's releases on GitHub
+- finding and downloading models from Hugging Face, once you open Explore
 - checking for a new version, which you can switch off in Settings > Updates
 - services and tools you add yourself. These get what you or the model send them.
 

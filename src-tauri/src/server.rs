@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{engine::{self, Engine, Info, Stage}, prism::Link, models::{self, Model}, originals, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
+use crate::{downloads::Downloads, engine::{self, Engine, Info, Stage}, hub, prism::Link, models::{self, Model}, originals, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -32,6 +32,7 @@ pub struct State {
     pub pass: Arc<str>,
     setup: Arc<Setup>,
     pub updates: Arc<Updates>,
+    pub downloads: Arc<Downloads>,
     pub engine: Arc<Engine>,
     pub ear: Arc<Ear>,
     http: reqwest::Client,
@@ -48,7 +49,7 @@ impl State {
         // No proxy: what is said here goes to the address chosen and nowhere in between.
         let http = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).build().unwrap();
         let engine = Arc::new(Engine::new());
-        State { pass: engine::secret().into(), setup: Arc::default(), updates: Arc::default(), door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
+        State { pass: engine::secret().into(), setup: Arc::default(), updates: Arc::default(), downloads: Arc::new(Downloads::new(hub::hub(), store::root().join("downloads.json"))), door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
     }
 }
 
@@ -131,6 +132,12 @@ pub async fn serve(state: State) {
         .route("/api/setup", get(|| async { aside(|| Ok(setup::choices())).await }))
         .route("/api/setup/start", post(|s: Ctx, Json(ask): Json<Value>| async move { s.setup.start(ask["kind"].as_str().unwrap_or_default(), s.engine.clone()).map(|_| Json(json!({}))).map_err(wrong) }))
         .route("/api/setup/stop", post(|s: Ctx| async move { s.setup.stop(); Json(json!({})) }))
+        .route("/api/hub/search", post(|Json(ask): Json<Value>| async move { let of = |name: &str| ask[name].as_str().unwrap_or_default(); hub::search(of("find"), of("sort"), of("next")).await.map(Json).map_err(wrong) }))
+        .route("/api/hub/some", post(|Json(ids): Json<Vec<String>>| async move { hub::some(&ids).await.map(Json).map_err(wrong) }))
+        .route("/api/hub/model", post(|Json(ask): Json<Value>| async move { hub::model(ask["id"].as_str().unwrap_or_default()).await.map(Json).map_err(wrong) }))
+        .route("/api/hub/face/{maker}", get(|Path(maker): Path<String>| async move { hub::face(&maker).await.ok_or(StatusCode::NOT_FOUND) }))
+        .route("/api/downloads/room", get(room))
+        .route("/api/downloads/{what}", post(download))
         .route("/api/update/look", post(|s: Ctx| async move { s.updates.look(true).await; Json(json!({})) }))
         .route("/api/update/start", post(|s: Ctx| async move { s.updates.start().map(|_| Json(json!({}))).map_err(wrong) }))
         .route("/api/update/stop", post(|s: Ctx| async move { s.updates.stop(); Json(json!({})) }))
@@ -158,7 +165,7 @@ pub async fn serve(state: State) {
 }
 
 async fn overview(s: Ctx) -> Json<Value> {
-    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": speech::stands(), "setup": s.setup.status(), "update": s.updates.status() }))
+    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": speech::stands(), "setup": s.setup.status(), "update": s.updates.status(), "downloads": s.downloads.list() }))
 }
 
 fn address(place: &Place, path: &str) -> String {
@@ -206,6 +213,32 @@ async fn all_models(s: Ctx) -> Json<Value> {
     all["models"].as_array_mut().unwrap().extend(list);
     all["offline"] = json!(offline);
     Json(all)
+}
+
+/// What this PC has to run models with, and the room in each folder they can go in.
+async fn room() -> Json<Value> {
+    let mut all = usage::about(engine::find().as_deref()).await;
+    all["folders"] = store::settings().model_folders.iter().map(|f| json!({ "path": f, "free": usage::room(std::path::Path::new(f)) })).collect();
+    Json(all)
+}
+
+async fn download(s: Ctx, Path(what): Path<String>, Json(ask): Json<Value>) -> Answer {
+    let of = |name: &str| ask[name].as_str().unwrap_or_default();
+    match what.as_str() {
+        "start" => {
+            if !store::settings().model_folders.iter().any(|f| f == of("folder")) {
+                return Err(wrong("Choose one of your model folders to put it in."));
+            }
+            let (rev, versions) = hub::files(of("model")).await.map_err(wrong)?;
+            let version = versions.into_iter().find(|v| v.name == of("version")).ok_or_else(|| wrong("That version is not there any more. Open the model again."))?;
+            s.downloads.start(of("model"), &rev, version, ask["eyes"] == true, of("folder").as_ref()).map_err(wrong)?;
+        }
+        "pause" => s.downloads.pause(of("id")),
+        "resume" => s.downloads.resume(of("id")),
+        "remove" => s.downloads.remove(of("id")),
+        _ => return Err(wrong("There is nothing by that name.")),
+    }
+    Ok(Json(json!({})))
 }
 
 /// Takes only the parts that changed.

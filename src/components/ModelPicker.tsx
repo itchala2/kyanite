@@ -11,6 +11,8 @@ export function ModelPicker({
   onRefresh,
   onLook,
   onError,
+  onAdd,
+  onFind,
 }: {
   models: Model[];
   offline: string[];
@@ -21,6 +23,10 @@ export function ModelPicker({
   /** Asks the engine how it is doing now, and not at the next turn. */
   onLook: () => Promise<unknown>;
   onError: (why: unknown) => void;
+  /** To the folders models are in. */
+  onAdd: () => void;
+  /** To where new ones are found. */
+  onFind: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [looking, setLooking] = useState(false);
@@ -126,6 +132,13 @@ export function ModelPicker({
             </p>
           ))}
           <footer>
+            <button className="button" onClick={() => (setOpen(false), onAdd())}>
+              + Add model
+            </button>
+            <button className="button" onClick={() => (setOpen(false), onFind())}>
+              Find models
+            </button>
+            <i />
             <button className="button" onClick={refresh} disabled={looking}>
               {looking ? "Looking" : "Refresh"}
             </button>

@@ -1,6 +1,6 @@
 [package]
 name = "kyanite"
-version = "0.1.1"
+version = "0.2.0"
 description = "Your own models, on your own machine"
 edition = "2021"
 license = "AGPL-3.0-only"
@@ -35,7 +35,7 @@ tauri-plugin-updater = { version = "2.14", default-features = false, features = 
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 codegen-units = 1

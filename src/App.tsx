@@ -9,7 +9,7 @@ import { Logo } from "./components/Logo";
 import { LogoBackdrop } from "./components/LogoBackdrop";
 import { ModelPicker } from "./components/ModelPicker";
 import { type Actions, Reply } from "./components/Reply";
-import { SettingsPage, type Tab } from "./components/SettingsPage";
+import { SettingsNav, SettingsPage, type Tab } from "./components/SettingsPage";
 import { IS_DESKTOP, Titlebar } from "./components/Titlebar";
 import { RawModel } from "./components/RawModel";
 import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take, usable } from "./lib/api";
@@ -20,6 +20,8 @@ import { changesFiles, fileKey, forPrism, mustAsk, SKILLS, skillNamed, WORK } fr
 import { Folder } from "./components/Folder";
 import { Presets } from "./components/Presets";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { active } from "./lib/hub";
+import { Explore } from "./components/Explore";
 import { FirstSetup } from "./components/FirstSetup";
 import { UpdateBanner } from "./components/Updates";
 import { Tools } from "./components/Tools";
@@ -136,9 +138,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only as it opens
   }, []);
 
-  const fetching = !!overview?.setup.kind || (!!overview && overview.update.stage !== "idle");
+  const fetching = !!overview?.setup.kind || !!overview?.downloads.some(active) || (!!overview && overview.update.stage !== "idle");
   const lookNow = useRef<() => Promise<unknown>>(() => Promise.resolve());
-  const starting = page === "settings" || Object.values(servers).some((s) => s.stage === "connecting");
+  const starting = page !== "chat" || Object.values(servers).some((s) => s.stage === "connecting");
   useEffect(() => {
     let gone = false;
     const look = () =>
@@ -721,9 +723,30 @@ export default function App() {
     [],
   );
 
+  /** What Explore opens with. */
+  const [seek, setSeek] = useState("");
+  const toExplore = (words = "") => {
+    if (POPPED) return tellWindows({ type: "show-settings", tab: "explore" });
+    setSeek(words);
+    setTab("explore");
+    setPanel(false);
+    setPage("settings");
+  };
+  /** Models that came in are there to pick right away. */
+  const settled = overview?.downloads.filter((d) => d.stage === "done").length ?? 0;
+  useEffect(() => {
+    if (settled) reloadModels();
+  }, [settled, reloadModels]);
+  const useModel = (file: string) => {
+    void reloadModels();
+    setPicked(`${HERE}::${file}`);
+    setPage("chat");
+  };
   const toSettings = (where?: Tab) => {
+    if (where === "explore") return toExplore();
     if (POPPED) return tellWindows({ type: "show-settings", tab: where });
-    if (where) setTab(where);
+    // Explore asks Hugging Face, so it is not opened again by itself.
+    if (where || tab === "explore") setTab(where ?? "chats");
     setPanel(false);
     setPage("settings");
   };
@@ -735,6 +758,7 @@ export default function App() {
       b: () => !POPPED && setAside((now) => !now),
       k: () => {
         if (POPPED) return;
+        setPage("chat");
         setAside(true);
         setTimeout(() => finder.current?.focus());
       },
@@ -793,6 +817,8 @@ export default function App() {
     if (!setUp && known && !lacking) enter();
   }, [setUp, known, lacking]);
 
+  const exploring = page === "settings" && tab === "explore";
+  const coming = overview?.downloads.find((d) => d.stage === "fetching" || d.stage === "checking");
   const empty = chat.messages.length === 0;
   const last = chat.messages.at(-1);
   const tools = useMemo(() => offered(chat, settings?.servers ?? [], servers, settings?.skills.auto ? skills : []), [chat, settings, servers, skills]);
@@ -808,8 +834,9 @@ export default function App() {
       )}
       <div className="shell">
         {IS_DESKTOP && <Titlebar title={POPPED ? chat.title : undefined} />}
-        <div className={`app${aside && !first ? "" : " is-wide"}${first ? " is-first" : arriving ? " is-arriving" : ""}`}>
-          {aside && !first && (
+        <div className={`app${(aside || page === "settings") && !first ? "" : " is-wide"}${first ? " is-first" : arriving ? " is-arriving" : ""}`}>
+          {page === "settings" && !first && <SettingsNav tab={tab} prism={!!overview?.prism} coming={coming ? coming.done / coming.total : null} onTab={toSettings} onClose={() => setPage("chat")} />}
+          {aside && !first && page === "chat" && (
             <nav className="sidebar">
               <div className="brand">
                 <Logo />
@@ -819,9 +846,17 @@ export default function App() {
                 + New chat
               </button>
               <input ref={finder} className="find" value={find} onChange={(e) => setFind(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setFind("")} placeholder="Search chats" aria-label="Search chats" />
-              <ChatList lines={lines} openId={page === "chat" ? openId : null} out={out} busy={busy} asking={asking} find={find} act={listActions} />
+              <ChatList lines={lines} openId={openId} out={out} busy={busy} asking={asking} find={find} act={listActions} />
               <div className="sidebar-foot">
-                <button className={`foot-button${page === "settings" ? " is-on" : ""}`} onClick={() => (page === "settings" ? setPage("chat") : toSettings())}>
+                {coming && (
+                  <button className="foot-button foot-fetching" onClick={() => toExplore()} title={coming.name}>
+                    <span>
+                      <i>↓</i> {coming.stage === "checking" ? "Checking a model" : `Getting a model · ${Math.floor((coming.done / coming.total) * 100)}%`}
+                    </span>
+                    <progress max={coming.total} value={coming.done} aria-label="How far the download is" />
+                  </button>
+                )}
+                <button className="foot-button" onClick={() => toSettings()}>
                   <i>⚙</i> Settings
                 </button>
               </div>
@@ -831,26 +866,26 @@ export default function App() {
             <div className={empty && page === "chat" ? "" : "is-behind"}>
               <LogoBackdrop />
             </div>
-            {!first && (
+            {(!first || exploring) && (
               <>
-                <header className="main-header">
-                  {!POPPED && (
-                    <button className="icon" onClick={() => setAside(!aside)} aria-label={aside ? "Hide the chat list" : "Show the chat list"}>
-                      ☰
-                    </button>
-                  )}
-                  {page === "settings" ? (
-                    <h1>Settings</h1>
-                  ) : (
-                    <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} />
-                  )}
-                  <i />
-                  {page === "settings" ? (
+                {first && (
+                  <header className="main-header">
+                    <h1>Explore models</h1>
+                    <i />
                     <button className="button" onClick={() => setPage("chat")}>
-                      Back to the chat
+                      Back
                     </button>
-                  ) : (
-                    <>
+                  </header>
+                )}
+                {page === "chat" && (
+                  <header className="main-header">
+                    {!POPPED && (
+                      <button className="icon" onClick={() => setAside(!aside)} aria-label={aside ? "Hide the chat list" : "Show the chat list"}>
+                        ☰
+                      </button>
+                    )}
+                    <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} onAdd={() => toSettings("models")} onFind={() => toExplore()} />
+                    <i />
                       <Presets presets={settings?.presets ?? []} chat={chat} model={picked} onUse={usePreset} onKeep={(name) => changeSettings({ presets: [...(latestSettings.current?.presets ?? []), presetOf(chat, picked, name)] }).then((why) => why && tell(why))} onSettings={() => toSettings("presets")} />
                       {IS_DESKTOP && !POPPED && (
                         <button className="icon" disabled={busy === chat.id} onClick={() => void toWindow(openId)} aria-label="Open this chat in its own window" title="Open this chat in its own window">
@@ -862,9 +897,8 @@ export default function App() {
                       <button className={`button${panel ? " is-on" : ""}`} onClick={() => setPanel(!panel)}>
                         Chat settings
                       </button>
-                    </>
-                  )}
-                </header>
+                  </header>
+                )}
                 {!reached && <p className="banner">Waiting for the app's own engine room to answer.</p>}
                 {problem && (
                   <p className="banner is-bad">
@@ -873,8 +907,10 @@ export default function App() {
                   </p>
                 )}
                 {overview && !POPPED && !(page === "settings" && tab === "update") && <UpdateBanner update={overview.update} waiting={writing} onProblem={tell} />}
-                {page === "settings" ? (
-                  <SettingsPage settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onTab={setTab} onChange={changeSettings} onClose={() => setPage("chat")} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
+                {page === "settings" && tab === "explore" ? (
+                  <Explore key={seek} start={seek} downloads={overview?.downloads ?? []} settings={settings} change={changeSettings} onLook={() => lookNow.current()} onUse={useModel} onError={tell} />
+                ) : page === "settings" && tab !== "explore" ? (
+                  <SettingsPage onFind={toExplore} settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onChange={changeSettings} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
                 ) : !has ? null : (
                   <>
                     <div
@@ -890,22 +926,27 @@ export default function App() {
                           {overview && !overview.installed && (!model || model.place === HERE) && <EngineSetup overview={overview} onProblem={setProblem} />}
                           <h1>{!model ? "No models yet" : model.raw ? model.name : "Ready when you are"}</h1>
                           {model?.raw ? (
-                            <RawModel model={model} onError={tell} />
+                            <RawModel model={model} onFind={toExplore} />
                           ) : (
                             <p>
                               {!model
                                 ? models.length
                                   ? "The models in your folders are safetensors, which Kyanite can't run yet. Pick one in the list above to see what it needs."
-                                  : "Add the folder your .gguf model files are in, and they will show up in the list above."
+                                  : "Get one from Hugging Face right here, or add the folder your .gguf model files are in."
                                 : model.place === HERE
                                   ? `${model.name} runs on this PC. Nothing you say leaves it.`
                                   : `${model.name} runs on ${model.placeLabel}.`}
                             </p>
                           )}
                           {!model && (
-                            <button className="button is-primary" onClick={() => toSettings("models")}>
-                              Add a model folder
-                            </button>
+                            <div className="hello-does">
+                              <button className="button is-primary" onClick={() => toExplore()}>
+                                Find a model
+                              </button>
+                              <button className="button" onClick={() => toSettings("models")}>
+                                Add a model folder
+                              </button>
+                            </div>
                           )}
                         </div>
                       ) : (
@@ -990,7 +1031,7 @@ export default function App() {
               </>
             )}
           </main>
-          {first && known && <FirstSetup overview={overview} settings={settings} models={usable(models).filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
+          {first && known && !exploring && <FirstSetup onFind={() => toExplore()} onLook={() => lookNow.current()} overview={overview} settings={settings} models={usable(models).filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
         </div>
       </div>
     </>

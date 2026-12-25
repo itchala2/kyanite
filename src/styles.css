@@ -646,7 +646,14 @@ h3 {
 }
 
 .picker-menu footer {
-  padding: 8px 8px 2px;
+  position: sticky;
+  bottom: -10px;
+  display: flex;
+  gap: 8px;
+  margin: 6px -10px -10px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  padding: 10px 14px;
 }
 
 /* ── The chat ── */
@@ -1764,44 +1771,62 @@ h3 {
   font-weight: 650;
 }
 
-.settings-page {
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
+.settings-back {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
-.settings-page > nav {
+.settings-back i {
+  font-style: normal;
+}
+
+.settings-back:hover {
+  background: var(--raised);
+}
+
+.settings-list {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 2px;
-  padding: 18px 8px 18px 18px;
+  min-height: 0;
+  margin-right: -8px;
+  padding-right: 8px;
   overflow-y: auto;
 }
 
-.settings-page > nav input {
-  margin-bottom: 10px;
+.settings-nav input {
+  flex: none;
+  margin: 8px 0 10px;
 }
 
-.settings-page > nav button {
+.settings-list button {
   padding: 4px 10px;
   border-radius: 7px;
   text-align: left;
   color: var(--text-2);
 }
 
-.settings-page > nav button:hover {
+.settings-list button:hover {
   background: color-mix(in srgb, var(--kyanite) 8%, transparent);
   color: var(--text);
 }
 
-.settings-page > nav button.is-on {
+.settings-list button.is-on {
   background: color-mix(in srgb, var(--kyanite-deep) 26%, transparent);
   color: var(--kyanite-pale);
 }
 
 .settings-body {
+  flex: 1;
+  min-height: 0;
   display: grid;
+  justify-content: center;
   grid-template-columns: minmax(0, 680px);
   align-content: start;
   gap: 14px;
@@ -2275,29 +2300,29 @@ kbd {
 
 /* ── Settings in groups ── */
 
-.settings-page > nav > div {
+.settings-list > div {
   display: grid;
   gap: 2px;
 }
 
-.settings-page > nav h3 {
+.settings-list h3 {
   padding: 9px 10px 3px;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--text-3);
 }
 
-.settings-page > nav > div:first-of-type h3 {
+.settings-list > div:first-of-type h3 {
   padding-top: 2px;
 }
 
-.settings-page > nav button {
+.settings-list button {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.settings-page > nav svg {
+.settings-list svg {
   flex: none;
   opacity: 0.75;
 }
@@ -2872,7 +2897,8 @@ kbd {
 
 .set-row select,
 .setup select,
-.first select {
+.first select,
+.explore select {
   flex: none;
   max-width: 260px;
   padding: 7px 10px;
@@ -2932,7 +2958,9 @@ kbd {
 }
 
 .setup progress,
-.first progress {
+.first progress,
+.explore progress,
+.foot-fetching progress {
   width: 100%;
   height: 8px;
   appearance: none;
@@ -2943,12 +2971,16 @@ kbd {
 }
 
 .setup progress::-webkit-progress-bar,
-.first progress::-webkit-progress-bar {
+.first progress::-webkit-progress-bar,
+.explore progress::-webkit-progress-bar,
+.foot-fetching progress::-webkit-progress-bar {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 .setup progress::-webkit-progress-value,
-.first progress::-webkit-progress-value {
+.first progress::-webkit-progress-value,
+.explore progress::-webkit-progress-value,
+.foot-fetching progress::-webkit-progress-value {
   background: var(--kyanite);
   transition: width 0.4s linear;
 }
@@ -2976,7 +3008,7 @@ kbd {
   background: none;
 }
 
-.is-first .main .logo-backdrop {
+.is-first .main > :not(.is-behind) .logo-backdrop {
   opacity: 0.9;
 }
 
@@ -3063,4 +3095,429 @@ kbd {
   justify-items: start;
   gap: 10px;
   padding: 12px 0 14px;
+}
+
+.picker-menu footer i {
+  flex: 1;
+}
+
+.hello-does {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* ── Finding models ── */
+
+.explore {
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 38fr) minmax(0, 62fr);
+}
+
+.explore-list,
+.explore-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px 40px;
+  overflow-y: auto;
+}
+
+.explore-list {
+  border-right: 1px solid var(--line);
+}
+
+.explore-list section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.explore-list h3 {
+  padding: 4px 8px;
+}
+
+.explore-sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.explore .explore-sort select {
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.explore-none {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 8px;
+}
+
+.explore-more {
+  justify-self: center;
+  margin-top: 10px;
+}
+
+.found {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 8px;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.found:hover {
+  background: color-mix(in srgb, var(--kyanite) 8%, transparent);
+}
+
+.found.is-on {
+  background: color-mix(in srgb, var(--kyanite-deep) 24%, transparent);
+}
+
+.found > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+}
+
+.found strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.found small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.face {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--raised);
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fit {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.fit.is-fast {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+
+.fit.is-fine {
+  background: color-mix(in srgb, var(--kyanite) 15%, transparent);
+  color: var(--kyanite-pale);
+}
+
+.fit.is-slow {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+.explore-back {
+  display: none;
+  justify-self: start;
+  color: var(--text-2);
+}
+
+.model-head {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+}
+
+.model-head .face {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  font-size: 22px;
+}
+
+.model-head h2 {
+  font-size: 20px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.model-head p {
+  color: var(--text-3);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.model-get {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  padding: 14px 16px;
+}
+
+.model-get > .button {
+  justify-self: start;
+  margin: 0;
+}
+
+.model-get > .muted {
+  padding: 0;
+}
+
+.explore .is-bad {
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.version {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 13px;
+}
+
+.version > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.version em {
+  margin-left: 9px;
+  color: var(--kyanite-pale);
+  font-size: 11.5px;
+  font-style: normal;
+}
+
+.version small {
+  min-width: 58px;
+  color: var(--text-2);
+  text-align: right;
+}
+
+.version.is-chosen {
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+}
+
+.version:hover {
+  background: color-mix(in srgb, var(--kyanite) 8%, transparent);
+}
+
+.version.is-on {
+  background: color-mix(in srgb, var(--kyanite-deep) 22%, transparent);
+}
+
+.version i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: -3px 3px 0;
+  border: solid var(--text-3);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.version i.is-open {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+
+.versions {
+  display: grid;
+  gap: 2px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.versions .muted {
+  padding: 0 10px 6px;
+}
+
+.model-eyes {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+}
+
+.model-eyes input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--kyanite);
+}
+
+.model-into {
+  display: flex;
+  gap: 10px;
+}
+
+.explore .model-into select {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.progress progress {
+  grid-column: 1 / -1;
+}
+
+.progress p {
+  color: var(--text-2);
+}
+
+.progress-does {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: start;
+  gap: 4px 12px;
+}
+
+.progress-does button {
+  color: var(--kyanite-pale);
+}
+
+.progress-does button:hover {
+  color: var(--text);
+}
+
+.fetching .fetching-one {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+}
+
+.fetching-name {
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.model-about {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.model-about > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+}
+
+.model-about dt {
+  color: var(--text-3);
+}
+
+.model-about dd {
+  margin: 0;
+}
+
+.model-words {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13.5px;
+  user-select: text;
+}
+
+.model-words table {
+  display: block;
+  overflow-x: auto;
+}
+
+.sidebar-foot {
+  flex-wrap: wrap;
+}
+
+.foot-fetching {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+}
+
+.foot-fetching progress {
+  height: 4px;
+}
+
+/* A window too narrow for both shows the list, and then the model in its place. */
+@container (max-width: 720px) {
+  .explore-list {
+    grid-column: 1 / -1;
+    border: 0;
+  }
+
+  .explore-model {
+    display: none;
+  }
+
+  .explore-back {
+    display: block;
+  }
+
+  .explore.is-near .explore-list {
+    display: none;
+  }
+
+  .explore.is-near .explore-model {
+    grid-column: 1 / -1;
+    display: grid;
+  }
+}
+
+.settings-list button small {
+  margin-left: auto;
+  color: var(--kyanite-pale);
+  font-size: 11.5px;
 }

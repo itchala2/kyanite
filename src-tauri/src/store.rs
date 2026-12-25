@@ -201,7 +201,7 @@ pub fn root() -> PathBuf {
 }
 
 /// Written beside the old one and swapped in, so a crash half way never leaves half a file.
-fn write(path: &Path, value: &Value) -> io::Result<()> {
+pub fn write(path: &Path, value: &Value) -> io::Result<()> {
     // One at a time: two saves of the same chat would trip over each other's draft.
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());

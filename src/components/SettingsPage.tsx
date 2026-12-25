@@ -17,7 +17,7 @@ import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
 import { ToolSettings } from "./ToolSettings";
 
-export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "models" | "defaults" | "places" | "api" | "about" | "storage" | "update";
+export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "explore" | "models" | "defaults" | "places" | "api" | "about" | "storage" | "update";
 /** The words beside each name are what searching finds it by. */
 const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }[] = [
   {
@@ -48,6 +48,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "Models",
     tabs: [
+      { id: "explore", name: "Explore", words: "find search get new download hugging face huggingface gguf models" },
       { id: "models", name: "My models", words: "folder gguf memory context graphics card gpu vram ram layers loaded unload lora add-on options" },
       { id: "defaults", name: "Model defaults", words: "chat memory context sleep idle free graphics card" },
       { id: "places", name: "Other places", words: "remote server address key api blade linux computer ollama cloud provider" },
@@ -66,6 +67,52 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
 const UNTUNED: Tuning = { context: null, gpu_layers: null, small_memory: false, extra: "", loras: [] };
 const fresh = () => `p-${Date.now().toString(36)}`;
 
+/** The list of settings, in the sidebar's place. Its way back and its search stay put while the rest scrolls. */
+export function SettingsNav({ tab, prism, coming, onTab, onClose }: { tab: Tab; prism: boolean; /** How far a download is, from 0 to 1. */ coming: number | null; onTab: (tab: Tab) => void; onClose: () => void }) {
+  const [find, setFind] = useState("");
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  // Kyanite Prism is not out yet, so only somebody who has it open sees its page.
+  const matching = (text: string) => {
+    const words = text.trim().toLowerCase();
+    return GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => (t.id !== "prism" || prism) && (!words || t.name.toLowerCase().includes(words) || t.words.includes(words))) })).filter((g) => g.tabs.length);
+  };
+  const groups = matching(find);
+  const look = (text: string) => {
+    setFind(text);
+    const tabs = matching(text).flatMap((g) => g.tabs.map((t) => t.id));
+    // Explore asks Hugging Face, so it only opens when it is pressed.
+    const first = tabs.find((t) => t !== "explore");
+    if (first && !tabs.includes(tab)) onTab(first);
+  };
+  return (
+    <nav className="sidebar settings-nav" aria-label="Settings">
+      <button className="settings-back" onClick={onClose}>
+        <i>←</i> Back
+      </button>
+      <input value={find} onChange={(e) => look(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
+      <div className="settings-list">
+        {groups.map((g) => (
+          <div key={g.name} role="group" aria-label={g.name}>
+            <h3>{g.name}</h3>
+            {g.tabs.map((t) => (
+              <button key={t.id} className={t.id === tab ? "is-on" : ""} aria-current={t.id === tab} onClick={() => onTab(t.id)}>
+                <Icon of={t.id} />
+                {t.name}
+                {t.id === "explore" && coming !== null && <small>↓ {Math.floor(coming * 100)}%</small>}
+              </button>
+            ))}
+          </div>
+        ))}
+        {!groups.length && <p className="muted">Nothing by that name.</p>}
+      </div>
+    </nav>
+  );
+}
+
 export function SettingsPage({
   settings,
   models,
@@ -74,12 +121,11 @@ export function SettingsPage({
   servers,
   overview,
   tab,
-  onTab,
   onChange,
-  onClose,
   act,
   onSkills,
   onLines,
+  onFind,
   waiting,
 }: {
   settings: Settings | null;
@@ -88,39 +134,29 @@ export function SettingsPage({
   shelves: Shelf[];
   servers: Record<string, ServerState>;
   overview: Overview | null;
-  tab: Tab;
-  onTab: (tab: Tab) => void;
+  tab: Exclude<Tab, "explore">;
   /** Says what was wrong, or null when it was kept. */
   onChange: (part: Partial<Settings>) => Promise<string | null>;
-  onClose: () => void;
   /** What can be done to a chat. */
   act: ListActions;
   onSkills: () => void;
   onLines: () => void;
+  /** Opens Explore. */
+  onFind: (words?: string) => void;
   /** A reply is being written, which an update waits for. */
   waiting: boolean;
 }) {
-  const [find, setFind] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [onClose]);
   // What went wrong in one section has no place over another.
   useEffect(() => setProblem(null), [tab]);
   const change = (part: Partial<Settings>) => onChange(part).then((why) => (setProblem(why), why === null));
-  const words = find.trim().toLowerCase();
-  // Kyanite Prism is not out yet, so only somebody who has it open sees its page.
-  const groups = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter((t) => t.id !== "prism" || overview?.prism).filter((t) => !words || t.name.toLowerCase().includes(words) || t.words.includes(words)) })).filter((g) => g.tabs.length);
-  const shown = groups.flatMap((g) => g.tabs);
-  const at = shown.find((t) => t.id === tab) ?? shown[0];
+  const at = tab === "prism" && !overview?.prism ? "chats" : tab;
   const here = models.filter((m) => m.place === HERE);
   const can = usable(models);
-  const page: Record<Tab, () => ReactNode> = {
+  const page: Record<Exclude<Tab, "explore">, () => ReactNode> = {
     chats: () => <NewChats settings={settings!} change={change} />,
     presets: () => <PresetList settings={settings!} models={can} servers={settings!.servers} shelves={shelves} change={change} />,
-    models: () => <Models settings={settings!} overview={overview} models={here} loras={loras} change={change} onProblem={setProblem} />,
+    models: () => <Models onFind={onFind} settings={settings!} overview={overview} models={here} loras={loras} change={change} onProblem={setProblem} />,
     defaults: () => <Defaults settings={settings!} change={change} />,
     tools: () => <ToolSettings settings={settings!} states={servers} change={change} />,
     skills: () => <SkillSettings settings={settings!} shelves={shelves} change={change} onChanged={onSkills} onProblem={setProblem} />,
@@ -137,27 +173,10 @@ export function SettingsPage({
     about: () => <About settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
   };
   return (
-    <div className="settings-page">
-      <nav>
-        <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
-        {groups.map((g) => (
-          <div key={g.name} role="group" aria-label={g.name}>
-            <h3>{g.name}</h3>
-            {g.tabs.map((t) => (
-              <button key={t.id} className={t === at ? "is-on" : ""} onClick={() => onTab(t.id)}>
-                <Icon of={t.id} />
-                {t.name}
-              </button>
-            ))}
-          </div>
-        ))}
-        {!at && <p className="muted">Nothing by that name.</p>}
-      </nav>
-      <div className="settings-body" key={at?.id}>
-        {problem && <p className="banner is-bad">{problem}</p>}
-        {at && <h2>{at.name}</h2>}
-        {at && settings && page[at.id]()}
-      </div>
+    <div className="settings-body" key={at}>
+      {problem && <p className="banner is-bad">{problem}</p>}
+      <h2>{GROUPS.flatMap((g) => g.tabs).find((t) => t.id === at)!.name}</h2>
+      {settings && page[at]()}
     </div>
   );
 }
@@ -313,7 +332,7 @@ function Prism({ settings, open, change }: { settings: Settings; open: boolean; 
   );
 }
 
-function Models({ settings, overview, models, loras, change, onProblem }: { settings: Settings; overview: Overview | null; models: Model[]; loras: Lora[]; change: Change; onProblem: (why: string) => void }) {
+function Models({ onFind, settings, overview, models, loras, change, onProblem }: { onFind: (words?: string) => void; settings: Settings; overview: Overview | null; models: Model[]; loras: Lora[]; change: Change; onProblem: (why: string) => void }) {
   const tune = (id: string, part: Partial<Tuning>) => change({ tuning: { ...settings.tuning, [id]: { ...(settings.tuning[id] ?? UNTUNED), ...part } } });
   return (
     <>
@@ -336,6 +355,9 @@ function Models({ settings, overview, models, loras, change, onProblem }: { sett
             }
           >
             + Add a folder
+          </button>
+          <button className="button" onClick={() => onFind()}>
+            Find new models
           </button>
         </Row>
       </div>
@@ -373,7 +395,7 @@ function Models({ settings, overview, models, loras, change, onProblem }: { sett
               {m.name} <small className="muted">needs a GGUF version</small>
             </summary>
             <div className="raw-model">
-              <RawModel model={m} onError={(why) => onProblem(why instanceof Error ? why.message : String(why))} />
+              <RawModel model={m} onFind={onFind} />
             </div>
           </details>
         ))}

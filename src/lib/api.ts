@@ -190,8 +190,78 @@ export interface Overview {
   setup: { kind: string | null; done: number; total: number; unpacking: boolean; problem: string | null };
   /** `found` is a newer version. `page` is null in a copy that was not told where updates are. */
   update: { now: string; found: string | null; stage: "idle" | "looking" | "fetching" | "ready"; done: number; total: number | null; newest: boolean; problem: string | null; page: string | null };
+  /** Models on their way here. */
+  downloads: Download[];
   /** Commands models left running. */
   running: { id: string; chat: string; command: string }[];
+}
+
+/** A model on Hugging Face, as it shows in the list. */
+export interface Found {
+  /** `maker/name` */
+  id: string;
+  maker: string;
+  name: string;
+  downloads: number;
+  likes: number;
+  updated: string;
+  /** Only for people with an account there. */
+  gated: boolean;
+  license: string;
+  family: string | null;
+  /** How many numbers it is made of. */
+  weights: number | null;
+  /** How big its file is, when there are few enough to be alike. */
+  file: number | null;
+  /** It uses only some of its parts for each word. */
+  sparse: boolean;
+  context: number | null;
+  sees: boolean;
+  tools: boolean;
+  reasons: boolean;
+  /** Whether the engine here knows this kind. null: it cannot be told. */
+  runs: boolean | null;
+}
+
+/** One way a model was squeezed, which is what is downloaded. */
+export interface Version {
+  name: string;
+  /** `Q4_K_M`. Empty when its name does not say. */
+  kind: string;
+  bits: number;
+  size: number;
+  pieces: { path: string; size: number }[];
+  /** Whether the engine here can read it. null: it cannot be told. */
+  runs: boolean | null;
+  /** What lets it see pictures. */
+  eyes: { path: string; size: number } | null;
+}
+
+export interface Page extends Found {
+  versions: Version[];
+  /** What its maker wrote about it. */
+  words: string;
+}
+
+export interface Download {
+  id: string;
+  model: string;
+  name: string;
+  stage: "waiting" | "fetching" | "checking" | "paused" | "failed" | "done";
+  done: number;
+  total: number;
+  /** Bytes a second. */
+  speed: number;
+  problem: string | null;
+  /** What it is called among the models here, once it is done. */
+  file: string;
+}
+
+/** What this PC has, in bytes. 0: not known, or none. */
+export interface Room {
+  card: number;
+  memory: number;
+  folders: { path: string; free: number | null }[];
 }
 
 /** An MCP server: a program to start, or an address. */
@@ -463,6 +533,17 @@ export const api = {
   startEngineSetup: (kind: string) => call("/setup/start", { kind }),
   stopEngineSetup: () => call("/setup/stop", {}),
   lookForUpdate: () => call("/update/look", {}),
+  findModels: (find: string, sort: string, next = "") => call<{ models: Found[]; next: string | null }>("/hub/search", { find, sort, next }),
+  someModels: (ids: string[]) => call<{ models: Found[] }>("/hub/some", ids),
+  hubModel: (id: string) => call<Page>("/hub/model", { id }),
+  face: async (maker: string): Promise<Blob> => {
+    const answer = await reach(`/hub/face/${encodeURIComponent(maker)}`);
+    if (!answer.ok) throw new Error("No picture.");
+    return answer.blob();
+  },
+  room: () => call<Room>("/downloads/room"),
+  startDownload: (what: { model: string; version: string; eyes: boolean; folder: string }) => call("/downloads/start", what),
+  download: (does: "pause" | "resume" | "remove", id: string) => call(`/downloads/${does}`, { id }),
   /** Fetches it. It goes in when the app closes. */
   startUpdate: () => call("/update/start", {}),
   stopUpdate: () => call("/update/stop", {}),

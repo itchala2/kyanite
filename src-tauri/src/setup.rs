@@ -4,11 +4,9 @@
 //! them, is written here: anything that differs by a single byte is thrown away and never run.
 //! To move to a newer llama.cpp, change `BUILD` and the numbers GitHub shows for the new files.
 
-use crate::{engine::Engine, store};
-use futures_util::StreamExt;
+use crate::{engine::Engine, fetch, store};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::Duration};
+use std::{fs, io, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::Duration};
 use tokio::sync::oneshot;
 
 const BUILD: &str = "b13683";
@@ -139,12 +137,13 @@ impl Setup {
     /// Brings in every file, going on where an earlier try stopped, and checks what is in each.
     async fn fetch(&self, from: &str, files: &[File], into: &Path) -> Result<(), String> {
         fs::create_dir_all(into).map_err(|e| e.to_string())?;
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(30)).user_agent("Kyanite").build().map_err(|e| e.to_string())?;
+        let http = fetch::client()?;
         let mut before = 0;
         for file in files {
             let path = into.join(file.name);
             let mut tries = 0;
-            while let Err(why) = self.bring(&http, from, file, &path, before).await {
+            let url = format!("{from}/{}", file.name);
+            while let Err(why) = fetch::bring(&http, &url, file.size, &path, |have| self.status.lock().unwrap().done = before + have).await {
                 tries += 1;
                 if tries == 4 {
                     return Err(format!("The download stopped: {why}. Trying again goes on from where it was."));
@@ -152,7 +151,7 @@ impl Setup {
                 tokio::time::sleep(Duration::from_secs(tries)).await;
             }
             let (checked, sum) = (path.clone(), file.sum);
-            let same = tokio::task::spawn_blocking(move || digest(&checked).is_ok_and(|d| d == sum)).await.unwrap_or(false);
+            let same = tokio::task::spawn_blocking(move || fetch::digest(&checked, |_| ()).is_ok_and(|d| d == sum)).await.unwrap_or(false);
             if !same {
                 let _ = fs::remove_file(&path);
                 return Err("What was downloaded is not the file it should be, so it was thrown away. Try again.".into());
@@ -161,48 +160,6 @@ impl Setup {
         }
         Ok(())
     }
-
-    async fn bring(&self, http: &reqwest::Client, from: &str, file: &File, path: &Path, before: u64) -> Result<(), String> {
-        let mut have = fs::metadata(path).map_or(0, |m| m.len());
-        if have > file.size {
-            have = 0;
-        }
-        if have == file.size {
-            self.status.lock().unwrap().done = before + have;
-            return Ok(());
-        }
-        let mut ask = http.get(format!("{from}/{}", file.name));
-        if have > 0 {
-            ask = ask.header("range", format!("bytes={have}-"));
-        }
-        let answer = ask.send().await.and_then(|a| a.error_for_status()).map_err(|e| if e.is_connect() { "the internet could not be reached".to_owned() } else { e.without_url().to_string() })?;
-        if answer.status() != 206 {
-            have = 0;
-        }
-        let mut out = fs::OpenOptions::new().create(true).write(true).append(have > 0).truncate(have == 0).open(path).map_err(|e| e.to_string())?;
-        let mut stream = answer.bytes_stream();
-        while let Some(bytes) = stream.next().await {
-            let bytes = bytes.map_err(|_| "the connection was lost".to_owned())?;
-            out.write_all(&bytes).map_err(|e| e.to_string())?;
-            have += bytes.len() as u64;
-            if have > file.size {
-                break; // Not the file it should be; its check says so.
-            }
-            self.status.lock().unwrap().done = before + have;
-        }
-        if have < file.size { Err("the connection was lost".into()) } else { Ok(()) }
-    }
-}
-
-fn digest(path: &Path) -> io::Result<String> {
-    let (mut file, mut sum, mut some) = (fs::File::open(path)?, Sha256::new(), vec![0; 1 << 20]);
-    loop {
-        match file.read(&mut some)? {
-            0 => break,
-            n => sum.update(&some[..n]),
-        }
-    }
-    Ok(sum.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Unpacks beside the engine there is, and only then takes its place.
@@ -246,6 +203,8 @@ fn place(kind: &str, files: &[File], from: &Path, home: &Path, stop: impl FnOnce
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
 
     fn packed(name: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(vec![]));

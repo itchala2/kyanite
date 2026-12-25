@@ -1,0 +1,416 @@
+//! Looks for models on Hugging Face, and works out which files make up each version of one.
+//! Nothing here is asked before somebody opens Explore, and nothing about this PC is sent along.
+
+use crate::{engine, fetch};
+use futures_util::future::join_all;
+use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, HashMap}, path::PathBuf, sync::Mutex};
+
+/// Where models are looked for. A copy that is being developed can be pointed at a stand-in.
+pub fn hub() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(other) = std::env::var("KYANITE_HUB") {
+        return other;
+    }
+    "https://huggingface.co".into()
+}
+
+/// What is asked about each model, or it says little more than its name.
+const FACTS: [&str; 10] = ["gguf", "downloads", "likes", "lastModified", "gated", "pipeline_tag", "cardData", "tags", "siblings", "sha"];
+
+/// The kinds that chat. The rest makes pictures or sound, listens, or only compares texts.
+const CHATS: [&str; 3] = ["text-generation", "image-text-to-text", "any-to-any"];
+
+/// `maker/name`, and nothing that could be another address or another folder.
+pub fn named(id: &str) -> Result<(&str, &str), String> {
+    let good = |s: &str| !s.is_empty() && s.len() <= 120 && !s.starts_with('.') && !s.ends_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    id.split_once('/').filter(|(maker, name)| good(maker) && good(name)).ok_or_else(|| "That is not the name of a model on Hugging Face.".into())
+}
+
+async fn ask(http: &Client, url: Url) -> Result<reqwest::Response, String> {
+    let answer = http.get(url).send().await.map_err(|e| format!("Hugging Face could not be asked: {}.", fetch::plainly(e)))?;
+    match answer.status().as_u16() {
+        200..=299 => Ok(answer),
+        401 | 403 | 404 => Err("Hugging Face has no such model, or keeps it for people with an account.".into()),
+        429 => Err("Hugging Face asks to wait a few minutes before looking for more.".into()),
+        code => Err(format!("Hugging Face is having trouble right now ({code}).")),
+    }
+}
+
+async fn read(answer: reqwest::Response) -> Result<Value, String> {
+    answer.json().await.map_err(|_| "Hugging Face gave an answer that could not be read.".into())
+}
+
+fn address(path: &str, with: &[(&str, &str)]) -> Result<Url, String> {
+    let facts = FACTS.map(|f| ("expand[]", f));
+    Url::parse_with_params(&format!("{}/api/{path}", hub()), with.iter().chain(&facts)).map_err(|e| e.to_string())
+}
+
+/// Whether a file of the engine here has this among its names. None when that cannot be told, as with an
+/// engine put together some other way, which lacks even `sure`.
+fn knows(file: &'static str, word: &str, sure: &str) -> Option<bool> {
+    type Kept = HashMap<&'static str, (PathBuf, Vec<u8>, HashMap<String, Option<bool>>)>;
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    if word.is_empty() {
+        return None;
+    }
+    let path = engine::find()?.with_file_name(file);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_default();
+    if kept.get(file).is_none_or(|(of, ..)| *of != path) {
+        let bytes = std::fs::read(&path).ok()?;
+        kept.insert(file, (path, bytes, HashMap::new()));
+    }
+    let (_, bytes, known) = kept.get_mut(file)?;
+    let holds = |name: &str| {
+        let whole = [b"\0", name.as_bytes(), b"\0"].concat();
+        bytes.windows(whole.len()).any(|at| at == whole)
+    };
+    *known.entry(word.to_owned()).or_insert_with(|| holds(sure).then(|| holds(word)))
+}
+
+/// Whether the engine here knows models made like this.
+fn runs(family: &str) -> Option<bool> {
+    knows("llama.dll", family, "llama")
+}
+
+/// Whether it can read numbers squeezed like this. Only kinds called exactly what the engine calls them
+/// (`Q8_0`) can be asked about; ones like `Q4_K_M` are mixtures, and old enough to be known.
+fn reads(kind: &str) -> Option<bool> {
+    let kind = kind.trim_start_matches("UD-").to_lowercase();
+    let (_, end) = kind.split_once('_')?;
+    if end.len() == 1 && end.bytes().all(|b| b.is_ascii_digit()) { knows("ggml-base.dll", &kind, "q8_0") } else { None }
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+/// What the window shows of a model, out of what Hugging Face says.
+fn facts(m: &Value) -> Value {
+    let id = text(&m["id"]);
+    let gguf = &m["gguf"];
+    let template = text(&gguf["chat_template"]);
+    let files: Vec<&str> = m["siblings"].as_array().into_iter().flatten().map(|f| text(&f["rfilename"])).collect();
+    let split = files.iter().any(|f| f.contains("-00001-of-"));
+    // Of a split model Hugging Face may have counted the first file alone.
+    let weights = gguf["total"].as_u64().filter(|n| !split || *n > 3_000_000_000);
+    let card = &m["cardData"];
+    let license = text(&card["license"]);
+    json!({
+        "id": id,
+        "maker": id.split_once('/').map_or("", |(maker, _)| maker),
+        "name": id.split_once('/').map_or(id, |(_, name)| name),
+        "downloads": m["downloads"],
+        "likes": m["likes"],
+        "updated": m["lastModified"],
+        // Only for people with an account who said yes to something.
+        "gated": !matches!(m["gated"], Value::Bool(false) | Value::Null),
+        "license": if license == "other" { card["license_name"].as_str().unwrap_or(license) } else { license },
+        "family": gguf["architecture"],
+        "weights": weights,
+        // With only a few files they are all squeezed alike, so the size of one says more than its numbers do.
+        "file": gguf["totalFileSize"].as_u64().filter(|_| !split && files.iter().filter(|f| f.ends_with(".gguf")).count() <= 10),
+        // It uses only some of its parts for each word.
+        "sparse": m["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == "moe")),
+        "context": gguf["context_length"],
+        "sees": files.iter().any(|f| f.to_lowercase().contains("mmproj")),
+        "tools": template.contains("tools"),
+        "reasons": template.contains("think") || template.contains("reasoning"),
+        "runs": runs(text(&gguf["architecture"])),
+    })
+}
+
+/// Models with these words, or the ones people like now when there are none. `next` is where an earlier answer left off.
+pub async fn search(find: &str, sort: &str, next: &str) -> Result<Value, String> {
+    let http = fetch::client()?;
+    let sort = if ["downloads", "likes", "lastModified"].contains(&sort) { sort } else { "trendingScore" };
+    let url = if next.is_empty() {
+        let mut with = vec![("filter", "gguf"), ("sort", sort), ("direction", "-1"), ("limit", "40")];
+        if !find.trim().is_empty() {
+            with.push(("search", find.trim()));
+        }
+        address("models", &with)?
+    } else if next.starts_with(&format!("{}/api/models?", hub())) {
+        Url::parse(next).map_err(|e| e.to_string())?
+    } else {
+        return Err("There is nothing more.".into());
+    };
+    let answer = ask(&http, url).await?;
+    let next = answer.headers().get("link").and_then(|l| l.to_str().ok()).and_then(following);
+    let found = read(answer).await?;
+    let chats = |m: &&Value| m["pipeline_tag"].as_str().is_none_or(|kind| CHATS.contains(&kind)) && m["gguf"].is_object();
+    let found = tokio::task::spawn_blocking(move || found.as_array().into_iter().flatten().filter(chats).map(facts).collect::<Vec<_>>()).await.map_err(|e| e.to_string())?;
+    Ok(json!({ "models": found, "next": next }))
+}
+
+/// `<https://…>; rel="next"` → the address.
+fn following(link: &str) -> Option<String> {
+    link.split(',').find(|l| l.contains("rel=\"next\"")).and_then(|l| Some(l.split_once('<')?.1.split_once('>')?.0.to_owned()))
+}
+
+/// These models, leaving out any that are not there any more.
+pub async fn some(ids: &[String]) -> Result<Value, String> {
+    let http = &fetch::client()?;
+    let asks = ids.iter().take(40).filter(|id| named(id).is_ok()).map(|id| async move {
+        read(ask(http, address(&format!("models/{id}"), &[])?).await?).await
+    });
+    let said = join_all(asks).await;
+    if let Some(Err(why)) = said.first().filter(|_| said.iter().all(|s| s.is_err())) {
+        return Err(why.clone());
+    }
+    let models = tokio::task::spawn_blocking(move || said.iter().flatten().map(facts).collect::<Vec<_>>()).await.map_err(|e| e.to_string())?;
+    Ok(json!({ "models": models }))
+}
+
+/// A file as Hugging Face has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub path: String,
+    pub size: u64,
+    pub sum: String,
+}
+
+impl Piece {
+    /// What it is called, without the folders before it.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    fn folder(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(folder, _)| folder)
+    }
+}
+
+/// The same model, more or less squeezed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Version {
+    /// Its files' name, without what numbers the parts.
+    pub name: String,
+    /// How it is squeezed: `Q4_K_M`.
+    pub kind: String,
+    /// About how many bits it keeps of each number. 0: its name does not say.
+    pub bits: u8,
+    pub size: u64,
+    pub pieces: Vec<Piece>,
+    /// What lets it see pictures.
+    pub eyes: Option<Piece>,
+}
+
+/// Whether a file with this path can be put on this PC under its own name.
+fn safe(path: &str) -> bool {
+    let part = |p: &str| {
+        let stem = p.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+        !p.is_empty() && !device && !p.starts_with('.') && !p.ends_with(['.', ' ']) && !p.chars().any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c))
+    };
+    path.len() < 200 && path.split('/').all(part)
+}
+
+/// `Model-UD-Q4_K_M` → (`UD-Q4_K_M`, 4).
+fn squeezed(stem: &str) -> (String, u8) {
+    let parts: Vec<&str> = stem.split(['-', '.']).collect();
+    for (n, part) in parts.iter().enumerate().rev() {
+        let up = part.to_uppercase();
+        let bits = match up.as_str() {
+            "F32" => 32,
+            "F16" | "BF16" | "FP16" => 16,
+            _ => {
+                let rest = ["IQ", "TQ", "PTQ", "PQ", "NVFP", "INT", "MXFP", "Q"].iter().find_map(|start| up.strip_prefix(start)).unwrap_or_default();
+                rest.chars().next().and_then(|c| c.to_digit(10)).filter(|d| (1..=8).contains(d) && !rest[1..].starts_with(|c: char| c.is_ascii_digit())).unwrap_or(0) as u8
+            }
+        };
+        if bits > 0 {
+            let start = if n > 0 && parts[n - 1].eq_ignore_ascii_case("UD") { "UD-" } else { "" };
+            return (format!("{start}{up}"), bits);
+        }
+    }
+    (String::new(), 0)
+}
+
+/// Files that help a model along or were used to make it, and are no model by themselves.
+fn helper(path: &str) -> bool {
+    const HELPERS: [&str; 7] = ["dflash", "mtp", "dspark", "draft", "eagle", "imatrix", "engram"];
+    let path = path.to_lowercase();
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    parts.iter().any(|p| HELPERS.contains(p)) || HELPERS.iter().any(|h| name.strip_prefix(h).is_some_and(|rest| rest.starts_with(['-', '_', '.'])))
+}
+
+/// Puts the files of a model together into the versions there are of it.
+pub fn versions(tree: &Value) -> Vec<Version> {
+    let pieces = tree.as_array().into_iter().flatten().filter_map(|f| {
+        let path = f["path"].as_str().filter(|p| p.to_lowercase().ends_with(".gguf") && safe(p))?;
+        Some(Piece { path: path.into(), size: f["size"].as_u64()?, sum: f["lfs"]["oid"].as_str().filter(|s| s.len() == 64)?.into() })
+    });
+    let (eyes, pieces): (Vec<_>, Vec<_>) = pieces.filter(|p| !helper(&p.path)).partition(|p| p.name().to_lowercase().contains("mmproj"));
+    let sight = |folder: &str| {
+        // The exact one is small already, and squeezed ones see worse for next to no room saved.
+        let rank = |p: &&Piece| {
+            let name = p.name().to_uppercase();
+            if name.contains("BF16") { 1 } else if name.contains("F16") { 0 } else if name.contains("Q8") { 2 } else if name.contains("F32") { 4 } else { 3 }
+        };
+        let of = |folder: &str| eyes.iter().filter(|p| p.folder() == folder).min_by_key(rank).cloned();
+        of(folder).or_else(|| of(""))
+    };
+    // By folder and name, so the parts of one come together, in order.
+    let mut all: BTreeMap<(String, String, u32), Vec<(u32, Piece)>> = BTreeMap::new();
+    for piece in pieces {
+        let stem = piece.name()[..piece.name().len() - 5].to_owned();
+        let (name, number, of) = match crate::models::part(&stem) {
+            Some((name, number, of)) => (name.to_owned(), number, of),
+            None => (stem.clone(), 1, 1),
+        };
+        all.entry((piece.folder().into(), name, of)).or_default().push((number, piece));
+    }
+    let mut out: Vec<Version> = all
+        .into_iter()
+        .filter_map(|((folder, name, of), mut parts)| {
+            parts.sort_by_key(|(number, _)| *number);
+            // With a part missing it would never load.
+            if !parts.iter().map(|(number, _)| *number).eq(1..=of) {
+                return None;
+            }
+            let (kind, bits) = squeezed(&name);
+            Some(Version { kind, bits, size: parts.iter().map(|(_, p)| p.size).sum(), pieces: parts.into_iter().map(|(_, p)| p).collect(), eyes: sight(&folder), name })
+        })
+        .collect();
+    out.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// All the files of a model as they were at `rev`, however many there are.
+async fn tree(http: &Client, id: &str, rev: &str) -> Result<Value, String> {
+    let start = format!("{}/api/models/{id}/tree/", hub());
+    let mut url = Url::parse(&format!("{start}{rev}?recursive=true")).map_err(|e| e.to_string())?;
+    let mut all = vec![];
+    for _ in 0..10 {
+        let answer = ask(http, url).await?;
+        let next = answer.headers().get("link").and_then(|l| l.to_str().ok()).and_then(following).filter(|n| n.starts_with(&start));
+        all.extend(read(answer).await?.as_array_mut().map(std::mem::take).unwrap_or_default());
+        match next {
+            Some(next) => url = Url::parse(&next).map_err(|e| e.to_string())?,
+            None => break,
+        }
+    }
+    Ok(Value::Array(all))
+}
+
+/// What there is to download of a model, and which state of it that is.
+pub async fn files(id: &str) -> Result<(String, Vec<Version>), String> {
+    named(id)?;
+    let http = fetch::client()?;
+    let about = read(ask(&http, address(&format!("models/{id}"), &[])?).await?).await?;
+    let rev = fixed(&about)?;
+    let tree = tree(&http, id, &rev).await?;
+    Ok((rev, versions(&tree)))
+}
+
+/// The state of a model now, by its number, so what is fetched later is what was looked at.
+fn fixed(about: &Value) -> Result<String, String> {
+    about["sha"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned).ok_or_else(|| "Hugging Face did not say which version of the model it has.".into())
+}
+
+/// Everything there is to show of one model.
+pub async fn model(id: &str) -> Result<Value, String> {
+    named(id)?;
+    let http = fetch::client()?;
+    let about = read(ask(&http, address(&format!("models/{id}"), &[])?).await?).await?;
+    let rev = fixed(&about)?;
+    let words = async {
+        let url = Url::parse(&format!("{}/{id}/resolve/{rev}/README.md", hub())).map_err(|e| e.to_string())?;
+        ask(&http, url).await?.text().await.map_err(|e| e.to_string())
+    };
+    let (tree, words) = tokio::join!(tree(&http, id, &rev), words);
+    let mut words = words.unwrap_or_default();
+    if words.len() > 200_000 {
+        words.truncate((0..=200_000).rev().find(|n| words.is_char_boundary(*n)).unwrap_or(0));
+    }
+    let versions = versions(&tree?);
+    let mut all = tokio::task::spawn_blocking(move || facts(&about)).await.map_err(|e| e.to_string())?;
+    all["versions"] = tokio::task::spawn_blocking(move || {
+        versions.iter().map(|v| {
+            let mut told = json!(v);
+            told["runs"] = json!(reads(&v.kind));
+            told
+        }).collect::<Value>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    all["words"] = json!(words);
+    Ok(all)
+}
+
+/// The picture of who made a model. Kept while the app is open.
+pub async fn face(maker: &str) -> Option<Vec<u8>> {
+    static KEPT: Mutex<Option<HashMap<String, Option<Vec<u8>>>>> = Mutex::new(None);
+    named(&format!("{maker}/x")).ok()?;
+    if let Some(known) = KEPT.lock().unwrap().get_or_insert_default().get(maker) {
+        return known.clone();
+    }
+    let http = fetch::client().ok()?;
+    let mut picture = None;
+    for kind in ["organizations", "users"] {
+        let Ok(answer) = http.get(format!("{}/api/{kind}/{maker}/avatar", hub())).send().await else { return None };
+        let Ok(said) = answer.json::<Value>().await else { continue };
+        let Some(url) = said["avatarUrl"].as_str().and_then(|u| Url::parse(u).ok()) else { continue };
+        if url.scheme() == "https" && url.host_str().is_some_and(|h| h.ends_with(".huggingface.co")) {
+            let bytes = http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+            picture = (bytes.len() < 4_000_000).then(|| bytes.to_vec());
+        }
+        break;
+    }
+    KEPT.lock().unwrap().get_or_insert_default().insert(maker.into(), picture.clone());
+    picture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree_of(files: &[(&str, u64)]) -> Value {
+        files.iter().map(|(path, size)| json!({ "type": "file", "path": path, "size": size, "lfs": { "oid": "a".repeat(64) } })).collect()
+    }
+
+    #[test]
+    fn files_become_versions() {
+        let found = versions(&tree_of(&[
+            ("big-BF16/Big-7B-BF16-00001-of-00002.gguf", 60),
+            ("big-BF16/Big-7B-BF16-00002-of-00002.gguf", 40),
+            ("Big-7B-UD-Q4_K_XL.gguf", 25),
+            ("half/Big-7B-Q8_0-00001-of-00002.gguf", 30),
+            ("dflash-Big-7B-Q4_K_M.gguf", 2),
+            ("MTP/mtp-Big-7B-Q8_0.gguf", 3),
+            ("mmproj-F32.gguf", 9),
+            ("mmproj-Big-7B-BF16.gguf", 5),
+            ("mmproj-F16.gguf", 5),
+            ("imatrix.gguf", 1),
+            ("../out-Q4_0.gguf", 1),
+            ("README.md", 1),
+        ]));
+        let seen: Vec<_> = found.iter().map(|v| (v.name.as_str(), v.kind.as_str(), v.bits, v.size, v.pieces.len())).collect();
+        assert_eq!(seen, [("Big-7B-BF16", "BF16", 16, 100, 2), ("Big-7B-UD-Q4_K_XL", "UD-Q4_K_XL", 4, 25, 1)]);
+        assert!(found.iter().all(|v| v.eyes.as_ref().is_some_and(|e| e.path == "mmproj-F16.gguf")));
+    }
+
+    #[test]
+    fn how_it_is_squeezed_is_read_from_the_name() {
+        for (name, kind, bits) in [("Qwen3.5-9B-Q4_K_M", "Q4_K_M", 4), ("Muse-30B-INT4-Q4_K", "Q4_K", 4), ("a.IQ2_XXS", "IQ2_XXS", 2), ("Qwen3.8-27B", "", 0), ("x-NVFP4", "NVFP4", 4), ("m-f16", "F16", 16), ("Q15-thing", "", 0)] {
+            assert_eq!(squeezed(name), (kind.to_owned(), bits), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_that_lead_elsewhere_are_refused() {
+        for bad in ["a", "a/..", "../a", "a/b/c", "a/b?x", "a/b#", "/b", "a/%2e", "a/b c"] {
+            assert!(named(bad).is_err(), "{bad}");
+        }
+        assert!(named("unsloth/gemma-4-12B-it-qat_GGUF.v2").is_ok());
+        for bad in ["a/../b.gguf", "C:/x.gguf", "a\\b.gguf", "nul.gguf", "/x.gguf", "a/.hidden.gguf", "x.gguf:s"] {
+            assert!(!safe(bad), "{bad}");
+        }
+        assert_eq!(following(r#"<https://x.co/a?b=1>; rel="next""#).as_deref(), Some("https://x.co/a?b=1"));
+    }
+}

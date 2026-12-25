@@ -7,6 +7,9 @@
 //! - `models`: which model files there are
 //! - `engine`: starts and stops llama.cpp's server for one of them
 //! - `setup`: gets the llama.cpp that fits this PC
+//! - `fetch`: brings in a big file and checks it
+//! - `hub`: finds models on Hugging Face
+//! - `downloads`: brings those in
 //! - `usage`: how much memory the loaded model takes
 //! - `share`: lets other programs use the models, when switched on
 //! - `skills`: folders that tell a model how to do a kind of job
@@ -21,7 +24,10 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tauri::{window::{Color, Effect, EffectsBuilder}, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
+mod downloads;
 mod engine;
+mod fetch;
+mod hub;
 mod originals;
 mod prism;
 mod models;
@@ -113,6 +119,7 @@ pub fn run() {
                 state.ear.warm();
                 tauri::async_runtime::spawn_blocking(|| originals::sweep(&[]));
                 tauri::async_runtime::spawn(state.prism.clone().watch(state.tools.clone()));
+                state.downloads.go_on();
                 tauri::async_runtime::spawn(state.updates.clone().watch(handle));
                 server::serve(state).await;
             });
