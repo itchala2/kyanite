@@ -18,6 +18,7 @@
 //! - `tools`: MCP servers, and using their tools
 //! - `originals`: the files put in chats, whole
 //! - `prism`: tells Kyanite Prism about the chats, while it is open
+//! - `tray`: the system tray icon, for when the window is closed and the app is not
 //! - `update`: looks for a newer Kyanite and puts it in place
 //! - `server`: the local endpoint the window talks to
 
@@ -38,6 +39,7 @@ mod skills;
 pub mod speech;
 mod store;
 mod tools;
+mod tray;
 mod update;
 mod usage;
 mod work;
@@ -110,16 +112,21 @@ pub fn run() {
     let state = server::State::new();
     let on_exit = state.clone();
     tauri::Builder::default()
+        // First of all: opened a second time, the one already open comes forward, also from the system tray.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::back(app.clone())))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Pass(state.pass.clone()))
-        .invoke_handler(tauri::generate_handler![dress, pass])
+        .manage(tray::Tray::new(state.engine.clone()))
+        .invoke_handler(tauri::generate_handler![dress, pass, tray::keep, tray::away, tray::back])
         .setup(move |app| {
             let handle = app.handle().clone();
+            tauri::async_runtime::spawn(tray::watch(handle.clone()));
             tauri::async_runtime::spawn(async move {
                 state.ear.warm();
                 tauri::async_runtime::spawn_blocking(|| originals::sweep(&[]));
                 tauri::async_runtime::spawn(state.prism.clone().watch(state.tools.clone()));
                 state.downloads.go_on();
+                state.setup.renew(state.engine.clone());
                 tauri::async_runtime::spawn(state.updates.clone().watch(handle));
                 server::serve(state).await;
             });
@@ -129,7 +136,7 @@ pub fn run() {
             let app = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(8));
-                if let Some(window) = app.get_webview_window("main").filter(|w| !w.is_visible().unwrap_or(false)) {
+                if let Some(window) = app.get_webview_window("main").filter(|w| !w.is_visible().unwrap_or(false) && !app.state::<tray::Tray>().is_away()) {
                     let _ = window.show();
                 }
             });

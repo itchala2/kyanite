@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Download, type Found, type Page, type Room, type Settings, type Version } from "../lib/api";
+import { api, type Download, type Found, type Overview, type Page, type Room, type Settings, type Version } from "../lib/api";
 import { size } from "../lib/chats";
-import { active, ago, best, count, type Fit, FITS, fitOf, guess, left, linked, nice, PICKS, weights, whole } from "../lib/hub";
+import { active, best, count, facts, type Fit, FITS, fitOf, guess, inMemory, left, linked, nice, PICKS, weights, whole } from "../lib/hub";
 import { Markdown } from "../lib/markdown";
 import { tidy } from "../lib/readme";
+import { NeedsNewer } from "./EngineSetup";
 
 const FOLDER = "kyanite.download-folder";
 const SORTS = [
@@ -35,7 +36,7 @@ const abilities = (m: Found) => [m.sees && "Pictures", m.tools && "Tools", m.rea
 const pickOf = (id: string) => PICKS.find((p) => p.id === id);
 
 /** Finds models on Hugging Face and brings them in. Nothing is asked there before this is opened. */
-export function Explore({ downloads, settings, start, change, onLook, onUse, onError }: { downloads: Download[]; settings: Settings | null; start: string; change: (part: Partial<Settings>) => Promise<string | null>; onLook: () => Promise<unknown>; onUse: (file: string) => void; onError: (why: unknown) => void }) {
+export function Explore({ overview, downloads, settings, start, change, onLook, onUse, onError }: { overview: Overview | null; downloads: Download[]; settings: Settings | null; start: string; change: (part: Partial<Settings>) => Promise<string | null>; onLook: () => Promise<unknown>; onUse: (file: string) => void; onError: (why: unknown) => void }) {
   const [find, setFind] = useState(start);
   const [sort, setSort] = useState<string>("trendingScore");
   const [picks, setPicks] = useState<Found[]>([]);
@@ -77,7 +78,9 @@ export function Explore({ downloads, settings, start, change, onLook, onUse, onE
     if (link) show(link);
     const timer = setTimeout(look, words ? 350 : 0);
     return () => clearTimeout(timer);
-  }, [look, words]);
+    // A new engine may know more of them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [look, words, overview?.installed]);
   const more = () => {
     const mine = turn.current;
     setLooking(true);
@@ -98,16 +101,22 @@ export function Explore({ downloads, settings, start, change, onLook, onUse, onE
 
   const above = words ? [] : picks;
   const below = found.filter((m) => !above.some((p) => p.id === m.id));
+  /** From a page that has nothing to run, to the ones that may. */
+  const seek = (name: string) => {
+    setFind(name);
+    setOpen(null);
+    setNear(false);
+  };
   const shown = open ?? above[0]?.id ?? (above.length || looking ? null : below[0]?.id) ?? null;
   const line = (m: Found) => {
     const pick = pickOf(m.id);
     const about = guess(m);
     return (
       <button key={m.id} className={`found${m.id === shown ? " is-on" : ""}`} aria-current={m.id === shown} onClick={() => show(m.id)}>
-        <Face of={pick?.maker ?? m.maker} />
+        <Face of={m.by ?? m.maker} />
         <span>
           <strong>{pick?.name ?? nice(m.name)}</strong>
-          <small>{pick ? pick.about : `${m.maker} · ${count(m.downloads)} downloads · ${ago(m.updated)}`}</small>
+          <small>{facts(m)}</small>
         </span>
         {m.runs === false ? <span className="fit is-no">Not yet</span> : m.gated ? <span className="fit">Account</span> : about ? <Badge fit={fitOf(about, m, room)} /> : null}
       </button>
@@ -154,7 +163,7 @@ export function Explore({ downloads, settings, start, change, onLook, onUse, onE
         </section>
       </div>
       <div className="explore-model" key={shown}>
-        {shown && <Model id={shown} room={room} downloads={downloads} settings={settings} change={change} onBack={() => setNear(false)} onLook={onLook} onUse={onUse} onError={onError} />}
+        {shown && <Model id={shown} overview={overview} room={room} downloads={downloads} settings={settings} change={change} onBack={() => setNear(false)} onLook={onLook} onUse={onUse} onError={onError} onSeek={seek} />}
       </div>
     </div>
   );
@@ -207,7 +216,7 @@ function Progress({ of: d, onLook, onUse, onError }: { of: Download; onLook: () 
   );
 }
 
-function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, onError }: { id: string; room: Room | null; downloads: Download[]; settings: Settings | null; change: (part: Partial<Settings>) => Promise<string | null>; onBack: () => void; onLook: () => Promise<unknown>; onUse: (file: string) => void; onError: (why: unknown) => void }) {
+function Model({ id, overview, room, downloads, settings, change, onBack, onLook, onUse, onError, onSeek }: { id: string; overview: Overview | null; room: Room | null; downloads: Download[]; settings: Settings | null; change: (part: Partial<Settings>) => Promise<string | null>; onBack: () => void; onLook: () => Promise<unknown>; onUse: (file: string) => void; onError: (why: unknown) => void; onSeek: (name: string) => void }) {
   const [page, setPage] = useState<Page | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -221,7 +230,9 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
     api.hubModel(id).then((said) => !gone && setPage(said), (e: Error) => !gone && setWrong(e.message));
     return () => void (gone = true);
   }, [id]);
-  useEffect(read, [read]);
+  // A new engine may know this model, so its page is read again.
+  const engine = overview?.installed;
+  useEffect(read, [read, engine]);
   const words = useMemo(() => (page ? tidy(page.words) : ""), [page]);
   const web = () => api.openLink(`https://huggingface.co/${id}`).catch(onError);
   const pick = pickOf(id);
@@ -233,7 +244,7 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
         ← All models
       </button>
       <header className="model-head">
-        <Face of={pick?.maker ?? id.split("/")[0]} />
+        <Face of={page?.by ?? id.split("/")[0]} />
         <div>
           <h2>{name}</h2>
           <p>{id}</p>
@@ -262,7 +273,7 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
     );
 
   const { versions } = page;
-  const fit = (v: Version) => fitOf(whole(v, eyes), page, room);
+  const fit = (v: Version) => fitOf(inMemory(v, eyes, page), page, room);
   const first = best(versions, page, room);
   const chosen = versions.find((v) => v.name === picked) ?? first;
   const folders = settings?.model_folders ?? [];
@@ -311,9 +322,8 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
     <>
       {head}
       <p className="model-facts muted">
-        {count(page.downloads)} downloads · {count(page.likes)} likes · updated {ago(page.updated)}
+        {facts(page)} · {count(page.likes)} likes
       </p>
-      {pick && <p>{pick.about}</p>}
       <section className="card model-get">
         {page.gated ? (
           <>
@@ -323,13 +333,20 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
             </button>
           </>
         ) : !chosen ? (
-          <p>There is no file here that Kyanite can run.</p>
+          <>
+            <p>{page.raw ? "This page only has safetensors files, and Kyanite runs GGUF ones. Somebody may have made a GGUF version of the same model." : "There is no file here that Kyanite can run."}</p>
+            {page.raw && (
+              <button className="button is-primary" onClick={() => onSeek(page.name)}>
+                Look for a GGUF version
+              </button>
+            )}
+          </>
         ) : (
           <>
             <button className="version is-chosen" onClick={() => setListed(!listed)} aria-expanded={listed}>
               <span>
                 {called(chosen)}
-                {chosen === first && !cannot && <em>Best for your PC</em>}
+                {chosen === first && !cannot && how !== "no" && <em>Best for your PC</em>}
               </span>
               {cannot ? <span className="fit">Not yet</span> : <Badge fit={how ?? null} />}
               <small>{size(total)}</small>
@@ -350,7 +367,7 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
                   >
                     <span>
                       {called(v)}
-                      {v === first && page.runs !== false && <em>Best for your PC</em>}
+                      {v === first && page.runs !== false && fit(v) !== "no" && <em>Best for your PC</em>}
                     </span>
                     {v.runs === false || page.runs === false ? <span className="fit">Not yet</span> : <Badge fit={fit(v)} />}
                     <small>{size(whole(v, eyes))}</small>
@@ -359,8 +376,7 @@ function Model({ id, room, downloads, settings, change, onBack, onLook, onUse, o
               </div>
             )}
             {how && <p className="muted">{FITS[how].about}</p>}
-            {page.runs === false && <p className="is-bad">This kind of model is so new that Kyanite's engine doesn't know it yet, so it won't load. A later version of Kyanite may run it.</p>}
-            {page.runs !== false && chosen.runs === false && <p className="is-bad">Kyanite's engine can't read this version yet. Pick another one from the list.</p>}
+            {cannot && <NeedsNewer key={`${engine} ${chosen.name}`} family={page.runs === false ? (page.family ?? "") : ""} squeezed={chosen.runs === false ? chosen.kind.replace(/^UD-/, "") : ""} overview={overview} own={!!settings?.engine_path} onError={onError} />}
             {going ? (
               <Progress of={going} onLook={onLook} onUse={onUse} onError={onError} />
             ) : (

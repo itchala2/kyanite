@@ -133,7 +133,7 @@ export class CodeLogo {
   start() {
     const tick = (now: number) => {
       this.frame = requestAnimationFrame(tick);
-      if (document.hidden || now - this.last < FRAME_MS) return;
+      if (document.hidden || document.documentElement.classList.contains("away") || now - this.last < FRAME_MS) return;
       // Held still, it is only drawn again when something about it changed.
       if (calm() && !this.stale) return;
       this.last = now;

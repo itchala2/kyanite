@@ -4,7 +4,7 @@ import { read } from "../lib/files";
 import { type Recording, record } from "../lib/mic";
 import { saveFile } from "../lib/save";
 import { usePref } from "../lib/prefs";
-import type { Draft } from "../lib/windows";
+import type { Draft, Queued } from "../lib/windows";
 import { doubt, slug } from "../lib/work";
 import { Picture, Save } from "./Picture";
 import { Popover } from "./Popover";
@@ -50,7 +50,11 @@ export function Composer({
   folder,
   controls,
   meter,
+  queue,
   onSend,
+  onQueue,
+  onNow,
+  onUnqueue,
   onStop,
   onPrompts,
   onSkills,
@@ -69,7 +73,13 @@ export function Composer({
   folder: boolean;
   controls: ReactNode;
   meter: ReactNode;
+  /** What was said while it was busy, and waits. */
+  queue: Queued[];
   onSend: (text: string, files: Attachment[], skills: Skill[]) => void;
+  /** The same while it is busy. */
+  onQueue: (text: string, files: Attachment[], skills: Skill[]) => void;
+  onNow: (it: Queued) => void;
+  onUnqueue: (it: Queued) => void;
   onStop: () => void;
   onPrompts: () => void;
   onSkills: () => void;
@@ -214,12 +224,23 @@ export function Composer({
         .finally(() => setReading((n) => n - 1));
     }
   };
-  const can = ready && !busy && !elsewhere && !reading && (text.trim() !== "" || files.length > 0 || picked.length > 0 || hearing === "on") && hearing !== "starting" && hearing !== "finishing";
+  const can = ready && !elsewhere && !reading && (text.trim() !== "" || files.length > 0 || picked.length > 0 || hearing === "on") && hearing !== "starting" && hearing !== "finishing";
+  const free = useRef(!busy);
+  free.current = !busy;
+  /** Back in the box, in front of what is there. */
+  const change = (it: Queued) => {
+    setText((now) => [it.text, now].filter((t) => t.trim()).join("\n\n"));
+    setFiles((now) => [...it.files, ...now]);
+    setPicked((now) => [...it.skills.filter((s) => !now.some((n) => n.id === s.id)), ...now]);
+    onUnqueue(it);
+    setTimeout(() => box.current?.focus());
+  };
   const send = async () => {
     if (!can) return;
     const words = hearing ? await hush() : text;
     if (words === null || gone.current || (!words.trim() && !files.length && !picked.length)) return;
-    onSend(words.trim(), files, picked);
+    // As it is by now: the reply may have ended while the last words were written out.
+    (free.current ? onSend : onQueue)(words.trim(), files, picked);
     setText("");
     setFiles([]);
     setPicked([]);
@@ -256,6 +277,20 @@ export function Composer({
           </button>
         </div>
       )}
+      {queue.length > 0 && (
+        <ul className="queue" aria-label="Waiting to be sent">
+          {queue.map((it) => (
+            <li key={it.id}>
+              <span title={it.text}>{[it.skills.map((s) => `/${slug(s.name)}`).join(" "), it.text, it.files.length && `${it.files.length} ${it.files.length === 1 ? "file" : "files"}`].filter(Boolean).join(" · ")}</span>
+              {it.now && busy ? <small>Goes in after this step</small> : <button onClick={() => onNow(it)}>{busy ? "Send now" : "Send"}</button>}
+              <button onClick={() => change(it)}>Edit</button>
+              <button onClick={() => onUnqueue(it)} aria-label="Don't send this">
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {picked.length > 0 && (
         <div className="skill-chips">
           {picked.map((skill) => (
@@ -279,7 +314,7 @@ export function Composer({
         value={text}
         // Two would be writing in it at once.
         readOnly={hearing !== null}
-        placeholder={over ? "Drop it here" : hearing === "starting" ? "Waiting for the microphone" : hearing ? "Listening" : ready ? (picked.length ? "What should it do?" : skills.length ? "Say something, or type / for a skill" : "Say something") : "Pick a model first"}
+        placeholder={over ? "Drop it here" : hearing === "starting" ? "Waiting for the microphone" : hearing ? "Listening" : ready ? (busy ? "Add something while it works" : picked.length ? "What should it do?" : skills.length ? "Say something, or type / for a skill" : "Say something") : "Pick a model first"}
         onChange={(e) => write(e.target.value)}
         onPaste={(e) => {
           const { files: pasted } = e.clipboardData;
@@ -391,11 +426,12 @@ export function Composer({
             </svg>
           )}
         </button>
-        {busy ? (
+        {busy && (
           <button className="button" onClick={onStop}>
             Stop
           </button>
-        ) : (
+        )}
+        {(!busy || can) && (
           <button className="button is-primary" disabled={!can} onClick={send}>
             Send
           </button>

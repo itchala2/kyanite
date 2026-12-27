@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { EngineSetup } from "./components/EngineSetup";
+import { EngineBanner, EngineSetup } from "./components/EngineSetup";
 import { ChatList, type ListActions } from "./components/ChatList";
 import { ChatPanel } from "./components/ChatPanel";
 import { Composer, drafts } from "./components/Composer";
@@ -15,11 +15,14 @@ import { RawModel } from "./components/RawModel";
 import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take, usable } from "./lib/api";
 import { alterCall, asMarkdown, blank, copy, nameFor, presetOf, taken, takesOf, whole } from "./lib/chats";
 import { asOffered, isPrism, offered, type Offered, ruleFor } from "./lib/tools";
-import { bringForward, chatWindows, onNews, popOut, POPPED, tellWindows, windowOf } from "./lib/windows";
+import { bringForward, chatWindows, onNews, popOut, POPPED, type Queued, tellWindows, windowOf } from "./lib/windows";
 import { changesFiles, fileKey, forPrism, mustAsk, SKILLS, skillNamed, WORK } from "./lib/work";
 import { Folder } from "./components/Folder";
 import { Presets } from "./components/Presets";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Dialog } from "./components/Dialog";
 import { active } from "./lib/hub";
 import { Explore } from "./components/Explore";
 import { FirstSetup } from "./components/FirstSetup";
@@ -31,6 +34,10 @@ import { dress, reveal } from "./lib/window";
 const LAST = "kyanite.model";
 /** Set once Kyanite was set up, or that was skipped. */
 const SET_UP = "kyanite.set-up";
+/** Why a reply was stopped: you had something to say that could not wait. */
+const INSTEAD = "instead";
+/** Kept once you know that the app can go on without its window. */
+const TOLD = "kyanite.told-tray";
 const keyOf = (model: { place: string; id: string }) => `${model.place}::${model.id}`;
 
 const SUM_UP =
@@ -55,6 +62,10 @@ export default function App() {
   const [openId, setOpenId] = useState(() => Object.keys(chats)[0]);
   const [busy, setBusy] = useState<string | null>(null);
   const [condensing, setCondensing] = useState<string | null>(null);
+  /** By chat: what was said while it was busy. */
+  const [queue, setQueue] = useState<Record<string, Queued[]>>({});
+  /** A chat that is done, and has more waiting. */
+  const [due, setDue] = useState<string | null>(null);
   const [page, setPage] = useState<"chat" | "settings">("chat");
   const [tab, setTab] = useState<Tab>("chats");
   const [panel, setPanel] = useState(false);
@@ -74,6 +85,7 @@ export default function App() {
   const moving = useRef(new Set<string>());
   const finder = useRef<HTMLInputElement>(null);
   const latest = useRef(chats);
+  const queued = useRef(queue);
   const latestSettings = useRef(settings);
   latestSettings.current = settings;
   /** Answers to "may it use this tool?", by the use asked about. */
@@ -223,7 +235,20 @@ export default function App() {
     if (it?.messages.length && running.current !== at.id) void save(it);
   };
   const fetchChat = (id: string) => (latest.current[id] ? Promise.resolve(latest.current[id]) : api.chat(id).then(whole));
+  const alterQueue = (id: string, change: (now: Queued[]) => Queued[]) => {
+    const { [id]: now = [], ...rest } = queued.current;
+    const next = change(now);
+    queued.current = next.length ? { ...rest, [id]: next } : rest;
+    setQueue(queued.current);
+  };
+  /** Puts what waits in a chat back in its text box, for when the chat goes to another window. */
+  const unqueue = (id: string) => {
+    const all = [...(queued.current[id] ?? []), ...(drafts.has(id) ? [drafts.get(id)!] : [])];
+    if (queued.current[id]) drafts.set(id, { text: all.map((d) => d.text).filter(Boolean).join("\n\n"), files: all.flatMap((d) => d.files), skills: all.flatMap((d) => d.skills).filter((s, n, of) => of.findIndex((o) => o.id === s.id) === n) });
+    alterQueue(id, () => []);
+  };
   const letGo = (id: string) => {
+    alterQueue(id, () => []);
     const { [id]: _, ...rest } = latest.current;
     latest.current = rest;
     setChats(rest);
@@ -286,6 +311,7 @@ export default function App() {
       if (id === openId) show(blank(settings));
       settle();
       if (given.messages.length) await save(given);
+      unqueue(id);
       handing.current.set(id, latest.current[id] ?? given);
       watchWindow(id, popOut(id, given.title));
     } catch (why) {
@@ -357,6 +383,8 @@ export default function App() {
       const mine = drafts.get(openId);
       if (page === "chat" && !chat.messages.length && !mine?.text.trim() && !mine?.files.length) show(given);
       else void save({ ...given, title: typed ? nameFor(draft!.text, draft!.files) : given.title, unnamed: true });
+    } else if (news.type === "busy") {
+      busyOut.current = { ...busyOut.current, [news.id]: news.on };
     } else if (news.type === "show-settings") {
       toSettings(news.tab);
       void bringForward("main");
@@ -394,12 +422,64 @@ export default function App() {
   leave.current = () => {
     settle();
     const it = POPPED && latest.current[POPPED];
+    if (it && has) unqueue(it.id);
     if (it && has) tellWindows({ type: "back", id: it.id, chat: it, draft: drafts.get(it.id) });
   };
+  const writing = !!busy || !!condensing || !!due;
+  const bringing = !!overview?.setup.kind || !!overview?.downloads.some(active) || overview?.update.stage === "fetching";
+  /** By chat: whether its own window is writing a reply. */
+  const busyOut = useRef<Record<string, boolean>>({});
+  /** Closed by hand, the window may be put away instead. */
+  const [asked, setAsked] = useState<"busy" | "first" | null>(null);
+  const quitting = useRef(false);
+  const quit = () => {
+    quitting.current = true;
+    void getCurrentWindow().close();
+  };
+  const goAway = () => {
+    localStorage.setItem(TOLD, "yes");
+    setAsked(null);
+    // Hidden like this the page does not know it is, and would go on drawing for nobody.
+    document.documentElement.classList.add("away");
+    void invoke("away").catch((why) => {
+      document.documentElement.classList.remove("away");
+      tell(why);
+    });
+  };
+  /** What closing for good would cut off. */
+  const inTheWay = useRef<() => Promise<boolean>>(async () => false);
+  inTheWay.current = async () => bringing || writing || (await chatWindows()).some(({ id }) => busyOut.current[id]);
+  const keeps = useRef(false);
+  keeps.current = !!settings?.keep_running;
+  useEffect(() => {
+    if (IS_DESKTOP && !POPPED && settings) void invoke("keep", { on: settings.keep_running });
+  }, [settings?.keep_running]);
+  useEffect(() => {
+    if (POPPED) tellWindows({ type: "busy", id: POPPED, on: writing });
+  }, [writing]);
+  useEffect(() => {
+    if (!IS_DESKTOP || POPPED) return;
+    const told = [listen("quit", quit), listen("back", () => document.documentElement.classList.remove("away"))];
+    return () => told.forEach((t) => void t.then((stop) => stop()));
+  }, []);
   // Closed in the middle of a reply, what was written of it is kept.
   useEffect(() => {
     if (!IS_DESKTOP) return;
-    const closing = getCurrentWindow().onCloseRequested(async () => {
+    const closing = getCurrentWindow().onCloseRequested(async (event) => {
+      if (!POPPED && !quitting.current) {
+        const cut = await inTheWay.current();
+        const first = keeps.current && !localStorage.getItem(TOLD);
+        if (cut || first) {
+          event.preventDefault();
+          setAsked(cut ? "busy" : "first");
+          // Closed from the taskbar it may not be in sight.
+          return void bringForward("main");
+        }
+        if (keeps.current) {
+          event.preventDefault();
+          return goAway();
+        }
+      }
       const id = running.current;
       halt.current?.abort();
       const nap = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -415,10 +495,9 @@ export default function App() {
     return () => void closing.then((stop) => stop());
   }, []);
   // An update goes in as the app closes, so this closes it like you would, once nothing is being written.
-  const writing = !!busy || !!condensing;
   const updating = overview?.update.stage === "ready" && !writing;
   useEffect(() => {
-    if (updating && IS_DESKTOP && !POPPED) void getCurrentWindow().close();
+    if (updating && IS_DESKTOP && !POPPED) quit();
   }, [updating]);
   const shown = chat?.title;
   useEffect(() => {
@@ -438,6 +517,7 @@ export default function App() {
     const report = (event: string, more: Record<string, unknown> = {}) =>
       (told.current = told.current.then(() => api.tellPrism({ hook_event_name: event, session_id: id, model: model.name, ...(asked.work ? { cwd: asked.work.folder } : {}), ...(asked.effort === "auto" ? {} : { effort: asked.effort }), ...more })).then((said) => said.context, () => null));
     let used = 0;
+    let whole = false;
     const alter = (change: (m: Message) => Message) => put(id, (c) => ({ ...c, messages: c.messages.map((m, n) => (n === c.messages.length - 1 ? change(m) : m)) }));
     // What arrives is gathered and drawn a few times a second: a fast model writes far quicker than a page should redraw.
     let waiting: Partial<Take> = {};
@@ -499,7 +579,15 @@ export default function App() {
           on({ note: `It used tools ${turn} times in a row without finishing, so it was stopped here. Say "go on" to let it.` });
           break;
         }
+        const added = (queued.current[id] ?? []).filter((q) => q.now);
+        if (added.length) {
+          alterQueue(id, (now) => now.filter((q) => !added.includes(q)));
+          const said = await Promise.all(added.map((q) => asMessage(q.text, q.files, q.skills)));
+          alter((m) => ({ ...m, steps: m.steps!.map((s, n, all) => (n === all.length - 1 ? { ...s, said } : s)) }));
+          save(latest.current[id]);
+        }
       }
+      whole = true;
 
       async function use(callId: string) {
         const setCall = (change: Partial<Call>) => alter((m) => ({ ...m, steps: m.steps?.map((s: Step) => ({ ...s, calls: s.calls.map((c) => (c.id === callId ? { ...c, ...change } : c)) })) }));
@@ -574,8 +662,13 @@ export default function App() {
     const end = latest.current[id].messages.at(-1)!;
     const last = end.problem ? `It stopped with a problem: ${end.problem}` : end.text || (end.stopped ? "Stopped before it answered." : "");
     if (stop.signal.reason !== "removed") report("Stop", { last_assistant_message: last, tools_used: used });
+    // Stopped for something said since, before there was anything to keep.
+    const instead = stop.signal.reason === INSTEAD;
+    if (instead && !end.text && !end.thinking && !end.steps && !end.takes) put(id, (c) => ({ ...c, messages: c.messages.slice(0, -1) }));
     running.current = null;
     setBusy(null);
+    // Stopped by you, or gone wrong: what waits is left for you to send.
+    if ((whole || instead) && queued.current[id]) setDue(id);
     // A chat deleted while it was being answered stays deleted.
     if (stop.signal.reason !== "removed") save(latest.current[id]);
   };
@@ -598,8 +691,12 @@ export default function App() {
   /** Skills with what they say, as they are now. */
   const withWords = (some: { id: string; name: string; files: string[] }[]): Promise<Given[]> => Promise.all(some.map(async ({ id, name, files }) => ({ id, name, files, text: (await api.skillText(id)).text })));
 
-  const send = async (text: string, files: Attachment[], picked: Skill[]) => {
-    const id = openId;
+  const asMessage = async (text: string, files: Attachment[], picked: Skill[]): Promise<Message> => {
+    // Without a skill that is gone by now, rather than not at all.
+    const given = await withWords(picked).catch((why) => (tell(why), []));
+    return { role: "user", text, ...(files.length ? { files } : {}), ...(given.length ? { skills: given } : {}) };
+  };
+  const send = async (id: string, text: string, files: Attachment[], picked: Skill[]) => {
     const given = await withWords(picked);
     save(
       put(id, (c) => ({
@@ -613,6 +710,29 @@ export default function App() {
       })),
     );
     answer(id);
+  };
+
+  const sendQueued = (id: string, it: Queued) => {
+    alterQueue(id, (now) => now.filter((q) => q !== it));
+    void send(id, it.text, it.files, it.skills).catch(tell);
+  };
+  /** What waited goes as soon as the reply before it is done, in the order it was said. */
+  useEffect(() => {
+    if (!due || busy || condensing) return;
+    setDue(null);
+    const all = queued.current[due] ?? [];
+    const next = all.find((q) => q.now) ?? all[0];
+    if (next && able && latest.current[due]) sendQueued(due, next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when one ends, and not whenever something else changes
+  }, [due, busy, condensing]);
+  /**
+   * Does not wait for the reply to end. In a job it goes in between two steps, so the model keeps its place.
+   * A reply without steps has no such place: it is stopped, and a new one is given with this in it.
+   */
+  const sendNow = (id: string, it: Queued) => {
+    if (running.current !== id) return void (running.current || sendQueued(id, it));
+    alterQueue(id, (now) => now.map((q) => (q === it ? { ...q, now: true } : q)));
+    if (busy === id && !latest.current[id].messages.at(-1)?.steps?.length) halt.current?.abort(INSTEAD);
   };
 
   /** Puts everything in a setup in place in the open chat. */
@@ -660,6 +780,7 @@ export default function App() {
     }
     running.current = null;
     setCondensing(null);
+    if (!stop.signal.aborted && queued.current[id]) setDue(id);
   };
 
   // The newest of each is used without the messages being redrawn whenever one of them changes.
@@ -907,8 +1028,9 @@ export default function App() {
                   </p>
                 )}
                 {overview && !POPPED && !(page === "settings" && tab === "update") && <UpdateBanner update={overview.update} waiting={writing} onProblem={tell} />}
+                {overview && !POPPED && !(page === "settings" && tab === "about") && <EngineBanner setup={overview.setup} onProblem={tell} />}
                 {page === "settings" && tab === "explore" ? (
-                  <Explore key={seek} start={seek} downloads={overview?.downloads ?? []} settings={settings} change={changeSettings} onLook={() => lookNow.current()} onUse={useModel} onError={tell} />
+                  <Explore key={seek} start={seek} overview={overview} downloads={overview?.downloads ?? []} settings={settings} change={changeSettings} onLook={() => lookNow.current()} onUse={useModel} onError={tell} />
                 ) : page === "settings" && tab !== "explore" ? (
                   <SettingsPage onFind={toExplore} settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onChange={changeSettings} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
                 ) : !has ? null : (
@@ -989,7 +1111,11 @@ export default function App() {
                       folder={!!chat.work}
                       onSkills={() => toSettings("skills")}
                       onPrompts={() => toSettings("prompts")}
-                      onSend={(...what) => void send(...what).catch(tell)}
+                      queue={queue[chat.id] ?? []}
+                      onSend={(...what) => void send(chat.id, ...what).catch(tell)}
+                      onQueue={(text, files, skills) => alterQueue(chat.id, (now) => [...now, { id: callId(), text, files, skills }])}
+                      onNow={(it) => sendNow(chat.id, it)}
+                      onUnqueue={(it) => alterQueue(chat.id, (now) => now.filter((q) => q !== it))}
                       onStop={() => halt.current?.abort()}
                       controls={
                         <>
@@ -1034,6 +1160,28 @@ export default function App() {
           {first && known && !exploring && <FirstSetup onFind={() => toExplore()} onLook={() => lookNow.current()} overview={overview} settings={settings} models={usable(models).filter((m) => m.place === HERE)} change={changeSettings} onSkip={enter} />}
         </div>
       </div>
+      {asked && (
+        <Dialog question title={asked === "busy" ? "Kyanite is still busy" : "Kyanite will keep running"} onClose={() => setAsked(null)}>
+          <p>
+            {asked === "first"
+              ? "You turned that on in Settings."
+              : bringing
+                ? "Something is still downloading. If you quit, it goes on from there the next time you open Kyanite."
+                : writing || Object.values(busyOut.current).some(Boolean)
+                  ? "A reply is still being written. If you quit, what is there so far is kept."
+                  : "It has just finished."}
+          </p>
+          <p>In the background, Kyanite stays in the system tray. Click its icon to open it, or right-click it to quit.</p>
+          <div className="dialog-row">
+            <button className="button" onClick={quit}>
+              Quit
+            </button>
+            <button className="button is-primary" onClick={goAway}>
+              Keep going in the background
+            </button>
+          </div>
+        </Dialog>
+      )}
     </>
   );
 

@@ -88,6 +88,25 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
+/// Words in the name of a model that only say how its numbers are kept, or that somebody turned it into this format.
+const PACKING: [&str; 26] = ["gguf", "ud", "i1", "imatrix", "imat", "gsq", "rco", "qat", "ptq", "gptq", "mtp", "dynamic", "quantized", "quants", "quant", "unquantized", "0", "k", "xs", "s", "m", "l", "xl", "xxs", "bit", "hf"];
+
+/// Who made a model, when whoever put it there only turned it into this format. None: they made it themselves,
+/// or changed it. Hugging Face calls many a changed model "quantized" too, so its name may add nothing but how it is kept.
+fn made_by(id: &str, tags: &Value) -> Option<String> {
+    let mut from = tags.as_array()?.iter().filter_map(|t| t.as_str()?.strip_prefix("base_model:quantized:"));
+    let (base, None) = (from.next()?, from.next()) else { return None };
+    let ((packer, name), (maker, whole)) = (id.split_once('/')?, base.split_once('/')?);
+    let words = |s: &str| s.to_lowercase().split(['-', '_', '.', ' ']).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let known = [words(whole), words(maker)].concat();
+    // Converted from what was itself converted: who began it is not said.
+    if packer.eq_ignore_ascii_case(maker) || known.iter().any(|w| w == "gguf") {
+        return None;
+    }
+    let plain = |w: &String| known.contains(w) || PACKING.contains(&w.as_str()) || squeezed(w).1 > 0;
+    words(name).iter().all(plain).then(|| maker.to_owned())
+}
+
 /// What the window shows of a model, out of what Hugging Face says.
 fn facts(m: &Value) -> Value {
     let id = text(&m["id"]);
@@ -103,6 +122,7 @@ fn facts(m: &Value) -> Value {
         "id": id,
         "maker": id.split_once('/').map_or("", |(maker, _)| maker),
         "name": id.split_once('/').map_or(id, |(_, name)| name),
+        "by": made_by(id, &m["tags"]),
         "downloads": m["downloads"],
         "likes": m["likes"],
         "updated": m["lastModified"],
@@ -313,6 +333,75 @@ fn fixed(about: &Value) -> Result<String, String> {
     about["sha"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned).ok_or_else(|| "Hugging Face did not say which version of the model it has.".into())
 }
 
+/// Tables smaller than this the engine keeps in memory after all.
+const LAZY: u64 = 4 << 30;
+
+/// How big the table of word groups is in a file that begins like this. Some new models have one, of many gigabytes,
+/// and the engine leaves it on the drive. None: there is none, or the beginning given is too short to tell.
+fn table_in(start: &[u8], size: u64) -> Option<u64> {
+    let mut left = start;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let (now, rest) = left.split_at_checked(n)?;
+        left = rest;
+        Some(now)
+    };
+    fn long(b: &[u8]) -> Option<u64> {
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    }
+    fn short(b: &[u8]) -> Option<u32> {
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    }
+    if take(4)? != b"GGUF" {
+        return None;
+    }
+    take(4)?;
+    let (tensors, facts) = (long(take(8)?)?, long(take(8)?)?);
+    for _ in 0..facts {
+        let name = long(take(8)?)? as usize;
+        take(name)?;
+        // Of a file that is only a part, these are a few numbers and names. Lists are for the first part.
+        let value = match short(take(4)?)? {
+            0 | 1 | 7 => 1,
+            2 | 3 => 2,
+            4..=6 => 4,
+            10..=12 => 8,
+            8 => long(take(8)?)? as usize,
+            _ => return None,
+        };
+        take(value)?;
+    }
+    let mut starts = vec![];
+    let mut table = None;
+    for _ in 0..tensors {
+        let length = long(take(8)?)? as usize;
+        let is_table = take(length)? == b"per_layer_token_embd.weight";
+        let sides = short(take(4)?)? as usize;
+        take(sides.checked_mul(8)?.checked_add(4)?)?;
+        let at = long(take(8)?)?;
+        starts.push(at);
+        if is_table {
+            table = Some(at);
+        }
+    }
+    let (at, header) = (table?, (start.len() - left.len()) as u64);
+    let end = starts.into_iter().filter(|s| *s > at).min().unwrap_or(size.saturating_sub(header));
+    end.checked_sub(at).filter(|bytes| *bytes > LAZY)
+}
+
+/// The same for a version there, of which only the first bit of its last part is fetched: that is where the table goes.
+async fn table(http: &Client, id: &str, rev: &str, version: &Version) -> Option<u64> {
+    let last = version.pieces.last().filter(|p| version.pieces.len() > 1 && p.size > LAZY)?;
+    let mut url = Url::parse(&hub()).ok()?;
+    url.path_segments_mut().ok()?.extend(id.split('/')).extend(["resolve", rev]).extend(last.path.split('/'));
+    let mut answer = http.get(url).header("range", "bytes=0-65535").send().await.ok()?.error_for_status().ok()?;
+    let mut start = vec![];
+    // Asked for a piece, some places send the whole of it.
+    while let Some(more) = answer.chunk().await.ok()?.filter(|_| start.len() < 65_536) {
+        start.extend_from_slice(&more);
+    }
+    table_in(&start, last.size)
+}
+
 /// Everything there is to show of one model.
 pub async fn model(id: &str) -> Result<Value, String> {
     named(id)?;
@@ -329,10 +418,14 @@ pub async fn model(id: &str) -> Result<Value, String> {
         words.truncate((0..=200_000).rev().find(|n| words.is_char_boundary(*n)).unwrap_or(0));
     }
     let versions = versions(&tree?);
+    let tables = async { join_all(versions.iter().map(|v| table(&http, id, &rev, v))).await };
+    let tables = tokio::time::timeout(std::time::Duration::from_secs(6), tables).await.unwrap_or_default();
+    let raw = about["siblings"].as_array().is_some_and(|all| all.iter().any(|f| text(&f["rfilename"]).ends_with(".safetensors")));
     let mut all = tokio::task::spawn_blocking(move || facts(&about)).await.map_err(|e| e.to_string())?;
     all["versions"] = tokio::task::spawn_blocking(move || {
-        versions.iter().map(|v| {
+        versions.iter().enumerate().map(|(n, v)| {
             let mut told = json!(v);
+            told["table"] = json!(tables.get(n).copied().flatten());
             told["runs"] = json!(reads(&v.kind));
             told
         }).collect::<Value>()
@@ -340,6 +433,7 @@ pub async fn model(id: &str) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?;
     all["words"] = json!(words);
+    all["raw"] = json!(raw);
     Ok(all)
 }
 
@@ -400,6 +494,42 @@ mod tests {
         for (name, kind, bits) in [("Qwen3.5-9B-Q4_K_M", "Q4_K_M", 4), ("Muse-30B-INT4-Q4_K", "Q4_K", 4), ("a.IQ2_XXS", "IQ2_XXS", 2), ("Qwen3.8-27B", "", 0), ("x-NVFP4", "NVFP4", 4), ("m-f16", "F16", 16), ("Q15-thing", "", 0)] {
             assert_eq!(squeezed(name), (kind.to_owned(), bits), "{name}");
         }
+    }
+
+    #[test]
+    fn who_made_it_is_told_from_who_packed_it() {
+        let by = |id: &str, base: &str| made_by(id, &json!(["gguf", format!("base_model:{base}"), format!("base_model:quantized:{base}")]));
+        for (id, base, maker) in [
+            ("unsloth/Qwen4-35B-A3B-GGUF", "Qwen/Qwen4-35B-A3B", Some("Qwen")),
+            ("unsloth/gemma-4-12B-it-qat-GGUF", "google/gemma-4-12B-it-qat-q4_0-unquantized", Some("google")),
+            ("ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", "meta-models/Muse-Glimmer-1.5-30B", Some("meta-models")),
+            ("bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF", "moonshotai/Kimi-Linear-48B-A3B-Instruct", Some("moonshotai")),
+            // Changed, whatever its label says.
+            ("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", "Qwen/Qwen4-35B-A3B", None),
+            ("huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF", "Qwen/Qwen3.8-27B", None),
+            // Its own, and one made from what another had packed.
+            ("google/gemma-4-12B-it-qat-q4_0-gguf", "google/gemma-4-12B-it-qat-q4_0-unquantized", None),
+            ("a/Qwen4-35B-A3B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF", None),
+        ] {
+            assert_eq!(by(id, base).as_deref(), maker, "{id}");
+        }
+        assert_eq!(made_by("a/b-GGUF", &json!(["base_model:finetune:c/b"])), None);
+    }
+
+    #[test]
+    fn the_table_is_found_at_the_start_of_a_part() {
+        let word = |s: &str| [&(s.len() as u64).to_le_bytes()[..], s.as_bytes()].concat();
+        let tensor = |name: &str, at: u64| [word(name), 2u32.to_le_bytes().to_vec(), vec![0; 20], at.to_le_bytes().to_vec()].concat();
+        let file = |tensors: &[Vec<u8>]| [b"GGUF\x03\0\0\0".to_vec(), (tensors.len() as u64).to_le_bytes().to_vec(), 1u64.to_le_bytes().to_vec(), word("split.no"), 2u32.to_le_bytes().to_vec(), vec![1, 0], tensors.concat()].concat();
+        let alone = file(&[tensor("per_layer_token_embd.weight", 0)]);
+        assert_eq!(table_in(&alone, 11_520_000_000), Some(11_520_000_000 - alone.len() as u64));
+        let among = file(&[tensor("per_layer_token_embd.weight", 100), tensor("blk.9.x", 9_000_000_100), tensor("blk.8.x", 0)]);
+        assert_eq!(table_in(&among, 20_000_000_000), Some(9_000_000_000));
+        assert_eq!(table_in(&file(&[tensor("blk.9.x", 0)]), 11_520_000_000), None);
+        // Small enough to be kept in memory, cut short, and no such file.
+        assert_eq!(table_in(&alone, 1_500_000_000), None);
+        assert_eq!(table_in(&alone[..alone.len() - 4], 11_520_000_000), None);
+        assert_eq!(table_in(b"<html>", 11_520_000_000), None);
     }
 
     #[test]

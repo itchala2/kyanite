@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { UpdateSettings } from "./Updates";
-import { EngineSetup } from "./EngineSetup";
+import { EngineSetup, EngineVersion } from "./EngineSetup";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
 import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning, usable } from "../lib/api";
 import { usePref } from "../lib/prefs";
@@ -23,7 +23,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "App",
     tabs: [
-      { id: "look", name: "Appearance", words: "colour color opal theme logo startup animation motion glass solid size zoom" },
+      { id: "look", name: "Appearance", words: "colour color opal theme logo startup animation motion glass solid size zoom close system tray background running keep quit" },
       { id: "keys", name: "Shortcuts", words: "keyboard keys" },
     ],
   },
@@ -58,7 +58,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "System",
     tabs: [
-      { id: "about", name: "Engine", words: "llama.cpp version log problem about download nvidia cuda vulkan amd intel" },
+      { id: "about", name: "Engine", words: "llama.cpp version update newest go back downgrade log problem about download nvidia cuda vulkan amd intel" },
       { id: "storage", name: "Storage", words: "archive archived chats delete export save files folder data size room undo" },
       { id: "update", name: "Updates", words: "version new newest check update upgrade github release" },
     ],
@@ -167,7 +167,7 @@ export function SettingsPage({
     update: () => <UpdateSettings settings={settings!} update={overview?.update} waiting={waiting} change={change} onProblem={setProblem} />,
     places: () => <Places settings={settings!} change={change} />,
     prompts: () => <Prompts settings={settings!} change={change} />,
-    look: () => <Look />,
+    look: () => <Look settings={settings!} change={change} />,
     speech: () => <Talking settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
     keys: () => <Keys />,
     about: () => <About settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
@@ -520,7 +520,7 @@ function Prompts({ settings, change }: { settings: Settings; change: Change }) {
   );
 }
 
-function Look() {
+function Look({ settings, change }: { settings: Settings; change: Change }) {
   const [accent, setAccent] = useAccent();
   const [how, setHow] = useState(drift);
   const [backdrop, setBackdrop] = usePref("backdrop");
@@ -585,6 +585,9 @@ function Look() {
         <Row title="Glass window" about="Lets your desktop show through.">
           <Switch label="Glass window" on={glass === "glass"} onChange={(on) => setGlass(on ? "glass" : "solid")} />
         </Row>
+        <Row title="Keep running when I close the window" about="Kyanite stays in the system tray with its model loaded. Click its icon to open it, or right-click it to quit.">
+          <Switch label="Keep running when I close the window" on={settings.keep_running} onChange={(on) => change({ keep_running: on })} />
+        </Row>
         <Row wide title="Size of everything">
           <Picks value={zoom} options={["80", "90", "100", "110", "125", "150"].map((z) => [z, `${z}%`])} onPick={setZoom} />
         </Row>
@@ -626,7 +629,8 @@ function About({ settings, overview, change, onProblem }: { settings: Settings; 
         <Row wide title="Engine" about={overview?.installed ? <code>{overview.installed}</code> : "llama.cpp was not found."}>
           <Field value={settings.engine_path} placeholder="Another llama-server to use instead (optional)" aria-label="Another engine" onSave={(v) => change({ engine_path: v.trim().replace(/^"|"$/g, "") })} />
         </Row>
-        {overview && !settings.engine_path && (
+        {overview && !settings.engine_path && <EngineVersion overview={overview} onProblem={onProblem} />}
+        {overview && !settings.engine_path && !overview.setup.kind && (
           <Row wide title="Get another kind" about="All of them are llama.cpp, for different graphics cards.">
             <EngineSetup overview={overview} settings onProblem={onProblem} />
           </Row>

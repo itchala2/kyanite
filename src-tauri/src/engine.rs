@@ -3,7 +3,7 @@
 use crate::{models::Model, store::{self, Settings}};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::VecDeque, path::PathBuf, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Mutex}, time::Duration};
+use std::{collections::VecDeque, path::{Path, PathBuf}, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Mutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncRead, BufReader}, process::Command, sync::{oneshot, watch}};
 
 /// What the engine says about the model it has loaded.
@@ -54,6 +54,8 @@ pub struct Status {
     pub model: Option<String>,
     pub problem: Option<String>,
     pub info: Option<Info>,
+    /// The folder of the llama.cpp it runs on, which is its version. A newer one is only used from the next load on.
+    pub version: Option<String>,
     #[serde(skip)]
     pub port: u16,
     #[serde(skip)]
@@ -88,17 +90,53 @@ impl Drop for Answering {
     }
 }
 
-/// The newest engine in `~/.kyanite-core/engine`, or the one chosen in Settings.
+const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// The number of a llama.cpp version, out of a name like `b13727`. 0 for anything else.
+pub fn number(name: &str) -> u64 {
+    name.strip_prefix('b').and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// The folder every engine Kyanite got is in, each in one named after its version.
+pub fn shelf() -> PathBuf {
+    store::root().join("engine")
+}
+
+/// The versions that are here, oldest first.
+pub fn versions(shelf: &Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(shelf).into_iter().flatten().flatten().filter(|dir| dir.path().join(SERVER).is_file()).map(|dir| dir.file_name().to_string_lossy().into_owned()).collect();
+    all.sort_by_key(|name| number(name));
+    all
+}
+
+/// Versions somebody went back from, or did not want. They are not used, and never got again by themselves.
+pub fn refused(shelf: &Path) -> Vec<String> {
+    std::fs::read(shelf.join("refused.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+}
+
+pub fn refuse(shelf: &Path, name: &str, no: bool) -> std::io::Result<()> {
+    let mut all = refused(shelf);
+    all.retain(|other| other != name);
+    if no {
+        all.push(name.to_owned());
+    }
+    std::fs::create_dir_all(shelf)?;
+    std::fs::write(shelf.join("refused.json"), serde_json::to_vec(&all)?)
+}
+
+/// The version in use: the newest that is here and not refused.
+pub fn current(shelf: &Path) -> Option<String> {
+    let (all, no) = (versions(shelf), refused(shelf));
+    all.iter().rfind(|name| !no.contains(name)).or(all.last()).cloned()
+}
+
+/// The engine to run models with: the one chosen in Settings, or the version in use.
 pub fn find() -> Option<PathBuf> {
     let chosen = store::settings().engine_path;
     if !chosen.is_empty() {
         return Some(PathBuf::from(chosen)).filter(|path| path.is_file());
     }
-    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-    let mut found: Vec<PathBuf> = std::fs::read_dir(store::root().join("engine")).ok()?.flatten().map(|dir| dir.path().join(name)).filter(|path| path.is_file()).collect();
-    let build = |path: &PathBuf| path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_string_lossy().trim_start_matches('b').parse::<u64>().ok()).unwrap_or(0);
-    found.sort_by_key(build);
-    found.pop()
+    current(&shelf()).map(|name| shelf().join(name).join(SERVER))
 }
 
 /// What went wrong, in words, from the engine's own last lines.
@@ -106,7 +144,7 @@ fn explain(log: &VecDeque<String>) -> String {
     let all = log.iter().map(|line| line.to_lowercase()).collect::<Vec<_>>().join("\n");
     let has = |words: &[&str]| words.iter().any(|word| all.contains(word));
     if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
-        "This model is a newer kind than the engine knows. A newer llama.cpp should run it.".into()
+        "This model needs a newer llama.cpp. Settings, under Engine, can look for one.".into()
     } else if has(&["has invalid number of dimensions"]) {
         "This model is not for chatting. It is most likely one that makes pictures or video.".into()
     } else if has(&["lora adapter", "apply lora", "load lora", "lora tensor"]) {
@@ -214,7 +252,7 @@ pub fn job_for(child: &tokio::process::Child) -> Option<win32job::Job> {
 
 impl Engine {
     pub fn new() -> Self {
-        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, port: 0, key: String::new(), pid: None, how: vec![], run: 0 };
+        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, version: None, port: 0, key: String::new(), pid: None, how: vec![], run: 0 };
         Engine {
             status: watch::channel(idle).0,
             halt: Mutex::new(None),
@@ -232,6 +270,11 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
+    }
+
+    /// Hears of every change of it.
+    pub fn watch(&self) -> watch::Receiver<Status> {
+        self.status.subscribe()
     }
 
     pub fn log(&self) -> Vec<String> {
@@ -252,7 +295,7 @@ impl Engine {
 
     pub fn stop(&self) {
         let halt = self.halt.lock().unwrap().take();
-        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, pid: None, run: s.run + 1, ..s.clone() });
+        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, version: None, pid: None, run: s.run + 1, ..s.clone() });
         drop(halt);
     }
 
@@ -268,7 +311,7 @@ impl Engine {
         let (stop, stopped) = oneshot::channel();
         let before = halt.replace(stop);
         let run = now.run + 1;
-        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, port: 0, key: secret(), pid: None, how, run };
+        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, version: None, port: 0, key: secret(), pid: None, how, run };
         self.status.send_replace(next.clone());
         drop(before);
         let engine = self.clone();
@@ -289,7 +332,8 @@ impl Engine {
         // The model before this one needs a moment to give its memory back.
         tokio::time::sleep(Duration::from_millis(400)).await;
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
-        self.change(mine.run, |s| s.port = port);
+        let version = exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        self.change(mine.run, |s| (s.port, s.version) = (port, version));
         self.log.lock().unwrap().clear();
 
         let mut command = Command::new(&exe);

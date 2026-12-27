@@ -77,7 +77,7 @@ export const asMarkdown = (chat: Chat) =>
     ...chat.messages.map((m) => {
       const files = (m.files ?? []).map((f) => `*[${f.name}]*`).join(" ");
       const skills = (m.skills ?? []).map((s) => `*With the skill ${s.name}*`).join(" ");
-      const used = (m.steps ?? []).map((s) => [s.text, ...s.calls.map((c) => `*Used ${c.tool || c.name}*`)].filter(Boolean).join("\n\n"));
+      const used = (m.steps ?? []).map((s) => [s.text, ...s.calls.map((c) => `*Used ${c.tool || c.name}*`), ...(s.said ?? []).map((a) => `**You, meanwhile:** ${a.text}`)].filter(Boolean).join("\n\n"));
       return `**${m.role === "user" ? "You" : (m.model?.name ?? "Model")}**\n\n${[files, skills, ...used, m.text].filter(Boolean).join("\n\n")}`;
     }),
   ].join("\n\n---\n\n") + "\n";

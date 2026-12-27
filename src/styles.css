@@ -937,6 +937,49 @@ h3 {
   resize: none;
 }
 
+.queue {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+}
+
+.queue li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.queue span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue small {
+  padding: 0 8px;
+  color: var(--text-3);
+}
+
+.queue button {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.queue button:hover {
+  background: color-mix(in srgb, var(--kyanite) 14%, transparent);
+  color: var(--text);
+}
+
 .composer-foot {
   display: flex;
   align-items: center;
@@ -1632,6 +1675,12 @@ h3 {
   border: 1px solid color-mix(in srgb, var(--kyanite) 24%, transparent);
   border-radius: 14px 14px 4px 14px;
   background: color-mix(in srgb, var(--kyanite-deep) 22%, var(--surface));
+}
+
+.bubble.is-added {
+  width: fit-content;
+  max-width: 82%;
+  margin: 10px 0 10px auto;
 }
 
 .is-editing .bubble {
@@ -2734,6 +2783,23 @@ kbd {
   outline: none;
 }
 
+/* In the system tray, with nobody to see it. */
+.away *,
+.away *::before,
+.away *::after {
+  animation-play-state: paused !important;
+}
+
+.dialog.is-question {
+  width: min(460px, 100%);
+}
+
+.dialog.is-question > .dialog-row {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .dialog > header,
 .dialog-row {
   display: flex;
@@ -2941,6 +3007,11 @@ kbd {
 
 .card .setup-row {
   justify-content: flex-start;
+}
+
+.engine-note {
+  margin: 0;
+  padding: 0 16px 12px;
 }
 
 .hello .setup {

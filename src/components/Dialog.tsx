@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 /** Something shown large over the rest. Clicking beside it or Escape closes it. */
-export function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+export function Dialog({ title, children, question, onClose }: { title: string; children: ReactNode; question?: boolean; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     box.current?.focus();
@@ -16,7 +16,7 @@ export function Dialog({ title, children, onClose }: { title: string; children: 
   }, [onClose]);
   return (
     <div className="dialog-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog" role="dialog" aria-label={title} tabIndex={-1} ref={box}>
+      <div className={question ? "dialog is-question" : "dialog"} role="dialog" aria-label={title} tabIndex={-1} ref={box}>
         <header>
           <h2>{title}</h2>
           <button className="icon" onClick={onClose} aria-label="Close">

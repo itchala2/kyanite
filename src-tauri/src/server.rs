@@ -30,7 +30,7 @@ const HERE: &str = "here";
 pub struct State {
     /// New each time the app starts, and given to our own window alone (`pass` in lib.rs).
     pub pass: Arc<str>,
-    setup: Arc<Setup>,
+    pub setup: Arc<Setup>,
     pub updates: Arc<Updates>,
     pub downloads: Arc<Downloads>,
     pub engine: Arc<Engine>,
@@ -130,7 +130,10 @@ pub async fn serve(state: State) {
         .route("/api/speech/begin", post(|s: Ctx| async move { s.ear.begin().map(|n| Json(json!({ "recording": n }))).map_err(wrong) }))
         .route("/api/speech/{recording}", post(hear))
         .route("/api/setup", get(|| async { aside(|| Ok(setup::choices())).await }))
-        .route("/api/setup/start", post(|s: Ctx, Json(ask): Json<Value>| async move { s.setup.start(ask["kind"].as_str().unwrap_or_default(), s.engine.clone()).map(|_| Json(json!({}))).map_err(wrong) }))
+        .route("/api/setup/start", post(|s: Ctx, Json(ask): Json<Value>| async move { s.setup.start(ask["kind"].as_str().unwrap_or_default(), ask["newest"] == true, s.engine.clone()).await.map(|_| Json(json!({}))).map_err(wrong) }))
+        .route("/api/setup/look", post(|s: Ctx, Json(ask): Json<Value>| async move { let of = |name: &str| ask[name].as_str().unwrap_or_default(); s.setup.look(of("family"), of("squeezed")).await.map(Json).map_err(wrong) }))
+        .route("/api/setup/turn", post(|s: Ctx, Json(ask): Json<Value>| async move { s.setup.turn(ask["on"] == true).map(|_| Json(json!({}))).map_err(wrong) }))
+        .route("/api/setup/seen", post(|s: Ctx| async move { s.setup.seen(); Json(json!({})) }))
         .route("/api/setup/stop", post(|s: Ctx| async move { s.setup.stop(); Json(json!({})) }))
         .route("/api/hub/search", post(|Json(ask): Json<Value>| async move { let of = |name: &str| ask[name].as_str().unwrap_or_default(); hub::search(of("find"), of("sort"), of("next")).await.map(Json).map_err(wrong) }))
         .route("/api/hub/some", post(|Json(ids): Json<Vec<String>>| async move { hub::some(&ids).await.map(Json).map_err(wrong) }))

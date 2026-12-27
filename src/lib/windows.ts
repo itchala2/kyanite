@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { Effect } from "@tauri-apps/api/window";
 import { getAllWebviewWindows, WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { Tab } from "../components/SettingsPage";
@@ -18,6 +19,12 @@ export interface Draft {
   skills: Skill[];
 }
 
+/** Said while a reply was being written, so it waits its turn. `now`: it goes in at the next chance there is. */
+export interface Queued extends Draft {
+  id: string;
+  now?: boolean;
+}
+
 /** What the windows tell each other. */
 export type News =
   /** A chat was saved or deleted. */
@@ -30,6 +37,8 @@ export type News =
   | { type: "amend"; id: string; change: Partial<Chat> }
   /** A window of its own closes: its chat, and what was half typed in it. */
   | { type: "back"; id: string; chat: Chat; draft?: Draft }
+  /** A reply is being written in a window of its own, or no longer. */
+  | { type: "busy"; id: string; on: boolean }
   /** The main window is to show this. */
   | { type: "show-settings"; tab?: Tab }
   | { type: "show-chat"; id: string; answer: boolean };
@@ -67,6 +76,8 @@ export async function chatWindows(): Promise<{ id: string; window: WebviewWindow
 }
 
 export async function bringForward(label: string) {
+  // It may be away in the system tray.
+  if (label === "main") return invoke<void>("back");
   const window = await WebviewWindow.getByLabel(label);
   await window?.unminimize();
   await window?.setFocus();

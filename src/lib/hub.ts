@@ -1,23 +1,21 @@
 import type { Download, Found, Room, Version } from "./api";
 
-/** The models picked by hand. `maker` is whose picture it gets: whoever made the model, not who packed it. */
+/** The models picked by hand, by the name their makers use. */
 export interface Pick {
   id: string;
-  maker: string;
   name: string;
-  about: string;
 }
 
 /** Smallest first. Changed by hand, with a new version of the app. */
 export const PICKS: Pick[] = [
-  { id: "unsloth/gemma-4-E2B-it-GGUF", maker: "google", name: "Gemma 4 E2B", about: "Tiny. For laptops, and PCs without a big graphics card." },
-  { id: "unsloth/Qwen3.5-9B-GGUF", maker: "Qwen", name: "Qwen3.5 9B", about: "A solid all-rounder that also works well in folders." },
-  { id: "unsloth/gemma-4-12B-it-qat-GGUF", maker: "google", name: "Gemma 4 12B", about: "Good at writing and everyday questions. Fits an 8 to 12 GB card." },
-  { id: "ornith-ai/Ornith-1.5-9B-GGUF", maker: "ornith-ai", name: "Ornith 1.5 9B", about: "Made for coding and agents, and small enough for most cards." },
-  { id: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", maker: "prism-ml", name: "Ternary Bonsai 2.5 27B", about: "A big model squeezed very small, so it fits where others its size don't." },
-  { id: "unsloth/Inkling-2-Mini-GGUF", maker: "thinkingmachines", name: "Inkling 2 Mini", about: "Bigger, but only uses a part of itself at a time, so it stays quick." },
-  { id: "unsloth/Muse-Glimmer-1.5-30B-GGUF", maker: "meta-models", name: "Muse Glimmer 1.5 30B", about: "Strong at coding and agents. For a 24 GB card." },
-  { id: "unsloth/Qwen4-35B-A3B-GGUF", maker: "Qwen", name: "Qwen4 35B A3B", about: "The most downloaded one. Needs a lot of ordinary memory." },
+  { id: "unsloth/gemma-4-E2B-it-GGUF", name: "Gemma 4 E2B" },
+  { id: "unsloth/Qwen3.5-9B-GGUF", name: "Qwen3.5 9B" },
+  { id: "unsloth/gemma-4-12B-it-qat-GGUF", name: "Gemma 4 12B" },
+  { id: "ornith-ai/Ornith-1.5-9B-GGUF", name: "Ornith 1.5 9B" },
+  { id: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", name: "Ternary Bonsai 2.5 27B" },
+  { id: "unsloth/Inkling-2-Mini-GGUF", name: "Inkling 2 Mini" },
+  { id: "unsloth/Muse-Glimmer-1.5-30B-GGUF", name: "Muse Glimmer 1.5 30B" },
+  { id: "unsloth/Qwen4-35B-A3B-GGUF", name: "Qwen4 35B A3B" },
 ];
 
 /** How well a model would run: all on the graphics card, shared with ordinary memory, or not at all. */
@@ -47,12 +45,24 @@ export const FITS: Record<Fit, { name: string; about: string }> = {
 
 export const whole = (v: Version, eyes: boolean) => v.size + (eyes && v.eyes ? v.eyes.size : 0);
 
+/** How many billions its name says it is made of, as a plain number. 0: it does not say. */
+const said = (m: Found) => Number(/(?:^|[-_ ])(\d+(?:\.\d+)?)B(?:[-_ .]|$)/i.exec(m.name)?.[1] ?? 0) * 1e9;
+/** It has many more than its name says. The rest is a table that stays on the drive. */
+const tabled = (m: Found) => !!m.weights && !!said(m) && m.weights > said(m) * 1.25;
+
+/** How much memory a version takes: all of it but the table, which is measured where it can be and else reckoned. */
+export function inMemory(v: Version, eyes: boolean, m: Found): number {
+  const rest = v.pieces.length === 1 && tabled(m) ? v.size * (1 - said(m) / m.weights!) : 0;
+  // The engine keeps a small one in memory after all.
+  return whole(v, eyes) - (v.table ?? (rest > 2 ** 32 ? rest : 0));
+}
+
 /** The version to begin with: the best one that is still fast, or else a good middle one that at least runs. */
 export function best(all: Version[], m: Found, room: Room | null): Version | undefined {
   const some = (from: Version[], keep: (v: Version) => boolean) => (from.some(keep) ? from.filter(keep) : from);
   // One with a helper built in (`-mtp`) is bigger, and not every engine makes use of that.
   const versions = some(some(all, (v) => v.runs !== false), (v) => !/[-_.]mtp\b/i.test(v.name));
-  const fits = (v: Version) => fitOf(whole(v, true), m, room);
+  const fits = (v: Version) => fitOf(inMemory(v, true, m), m, room);
   const near = (bits: number) => (a: Version, b: Version) => Math.abs((a.bits || 4) - bits) - Math.abs((b.bits || 4) - bits) || b.size - a.size;
   // More than 6 bits is a much bigger download for a difference hardly anybody can tell.
   const good = versions.filter((v) => (v.bits || 4) >= 4 && (v.bits || 4) <= 6);
@@ -65,8 +75,7 @@ export function best(all: Version[], m: Found, room: Room | null): Version | und
 /** About how big a model is at the usual 4 bits, for the list, where the files are not known yet. */
 export function guess(m: Found): number | null {
   // The name says 70B and Hugging Face counted far less: it only looked at a part.
-  const said = Number(/(?:^|[-_ ])(\d+(?:\.\d+)?)B(?:[-_ .]|$)/i.exec(m.name)?.[1] ?? 0) * 1e9;
-  const usual = (m.weights && m.weights > said * 0.5 ? m.weights : said) * 0.6;
+  const usual = (m.weights && m.weights > said(m) * 0.7 && !tabled(m) ? m.weights : said(m)) * 0.6;
   // Some are squeezed much further than that, and have no other version.
   return (m.file && usual ? Math.min(m.file, usual) : usual) || null;
 }
@@ -89,6 +98,9 @@ export const nice = (name: string) => name.replace(/[-_.]GGUF$/i, "").replace(/[
 
 /** `maker/name` out of a link to a model, or typed like that. */
 export const linked = (text: string) => /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\/([\w.-]+\/[\w.-]+)/i.exec(text.trim())?.[1] ?? null;
+
+/** Who made it, how often it was fetched, and when it was last changed. The same for every model. */
+export const facts = (m: Found) => [m.by ? `${m.by} · converted by ${m.maker}` : m.maker, `${count(m.downloads)} downloads`, ago(m.updated)].filter(Boolean).join(" · ");
 
 export const active = (d: Download) => d.stage === "fetching" || d.stage === "checking" || d.stage === "waiting";
 

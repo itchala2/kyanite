@@ -1,6 +1,6 @@
 [package]
 name = "kyanite"
-version = "0.2.0"
+version = "0.3.0"
 description = "Your own models, on your own machine"
 edition = "2021"
 license = "AGPL-3.0-only"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = { version = "0.8", features = ["macros"] }
@@ -32,6 +32,7 @@ futures-util = "0.3"
 ignore = "0.4"
 regex = "1"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["system-proxy"] }
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

@@ -195,6 +195,7 @@ export function applyAccent() {
   if (!chosen.cycle) return paint(chosen);
   const how = drift();
   const step = () => {
+    if (document.documentElement.classList.contains("away")) return;
     paint(drifting(Date.now(), how));
     window.dispatchEvent(new Event(DRIFTED));
   };

@@ -228,6 +228,13 @@ export const Reply = memo(function Reply({
           {step.calls.map((call) => (
             <Used key={call.id} call={call} free={free} act={act} />
           ))}
+          {step.said?.map((added, k) => (
+            <div key={k} className="bubble is-added">
+              {!!added.skills?.length && <p className="muted">{added.skills.map((s) => `/${slug(s.name)}`).join(" ")}</p>}
+              {!!added.files?.length && <Files files={added.files} />}
+              {added.text && <p>{added.text}</p>}
+            </div>
+          ))}
         </div>
       ))}
       {thinking && (

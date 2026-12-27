@@ -165,6 +165,8 @@ pub struct Settings {
     pub kyanite: bool,
     /// Asks GitHub now and then whether there is a newer Kyanite.
     pub update_look: bool,
+    /// Closing the window leaves the app running, with an icon in the system tray.
+    pub keep_running: bool,
 }
 
 impl Default for Settings {
@@ -187,6 +189,7 @@ impl Default for Settings {
             speech_model: String::new(),
             kyanite: false,
             update_look: true,
+            keep_running: false,
         }
     }
 }

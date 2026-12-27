@@ -152,6 +152,8 @@ export interface EngineStatus {
   problem: string | null;
   /** What the engine says about the model, once it is loaded. */
   info: Info | null;
+  /** The llama.cpp it runs on. One put in place since is used from the next load on. */
+  version: string | null;
 }
 
 export interface Info {
@@ -172,6 +174,23 @@ export interface EngineKinds {
   /** The one that is here, where that is known. */
   now: string | null;
   kinds: { id: string; size: number }[];
+  /** The version of llama.cpp in use, and the one this Kyanite was tested with. */
+  build: string | null;
+  tested: string;
+  /** Versions that are still here: the one before it, and the one that was gone back from. */
+  before: string | null;
+  after: string | null;
+}
+
+/** The newest llama.cpp there is. */
+export interface NewEngine {
+  build: string;
+  newer: boolean;
+  /** Whether it can run the model that was asked about. Null when that could not be told. */
+  knows: boolean | null;
+  kind: string;
+  /** Null when it is here already. */
+  size: number | null;
 }
 
 export interface Overview {
@@ -186,8 +205,8 @@ export interface Overview {
   prism: boolean;
   /** Whether what is said can be written down, and if not, why. `live`: the words come while you speak. */
   speech: { installed: boolean; problem: string | null; live: boolean };
-  /** The engine being fetched, if `kind` is set. */
-  setup: { kind: string | null; done: number; total: number; unpacking: boolean; problem: string | null };
+  /** The engine being fetched, if `kind` is set. `auto`: it came with an update of Kyanite. */
+  setup: { kind: string | null; build: string; auto: boolean; done: number; total: number; unpacking: boolean; problem: string | null };
   /** `found` is a newer version. `page` is null in a copy that was not told where updates are. */
   update: { now: string; found: string | null; stage: "idle" | "looking" | "fetching" | "ready"; done: number; total: number | null; newest: boolean; problem: string | null; page: string | null };
   /** Models on their way here. */
@@ -200,7 +219,10 @@ export interface Overview {
 export interface Found {
   /** `maker/name` */
   id: string;
+  /** Who put it there. */
   maker: string;
+  /** Who made it, when `maker` only turned it into this format. */
+  by: string | null;
   name: string;
   downloads: number;
   likes: number;
@@ -233,6 +255,8 @@ export interface Version {
   pieces: { path: string; size: number }[];
   /** Whether the engine here can read it. null: it cannot be told. */
   runs: boolean | null;
+  /** How much of it is a table that stays on the drive and takes no memory. null: none that is known of. */
+  table: number | null;
   /** What lets it see pictures. */
   eyes: { path: string; size: number } | null;
 }
@@ -241,6 +265,8 @@ export interface Page extends Found {
   versions: Version[];
   /** What its maker wrote about it. */
   words: string;
+  /** It has safetensors files. */
+  raw: boolean;
 }
 
 export interface Download {
@@ -333,6 +359,8 @@ export interface Settings {
   /** Keeps the speech model loaded for as long as the app is open. */
   speech_keep: boolean;
   update_look: boolean;
+  /** Closing the window leaves the app running, with an icon in the system tray. */
+  keep_running: boolean;
   /** A folder with a speech model of your own. Empty: the one that comes with the app. */
   speech_model: string;
   /** Shows the chats in Kyanite Prism while that is open. Saved under the name that app had before. */
@@ -398,6 +426,8 @@ export interface Step {
   text: string;
   thinking?: string;
   calls: Call[];
+  /** What you added while it was at work, which it was told after these. */
+  said?: Message[];
 }
 
 /** One reply a model gave. */
@@ -530,7 +560,12 @@ export const api = {
   newKey: () => call<{ key: string }>("/share/key", {}),
   sent: (chat: string) => call<{ asked: unknown; text: string | null }>(`/sent/${chat}`),
   engineKinds: () => call<EngineKinds>("/setup"),
-  startEngineSetup: (kind: string) => call("/setup/start", { kind }),
+  startEngineSetup: (kind: string, newest = false) => call("/setup/start", { kind, newest }),
+  /** Asks GitHub for the newest one. With a kind of model or a way of squeezing, also whether it knows those. */
+  newestEngine: (family = "", squeezed = "") => call<NewEngine>("/setup/look", { family, squeezed }),
+  /** Back to the version before, or with `on` to the one gone back from. */
+  turnEngine: (on: boolean) => call("/setup/turn", { on }),
+  engineSeen: () => call("/setup/seen", {}),
   stopEngineSetup: () => call("/setup/stop", {}),
   lookForUpdate: () => call("/update/look", {}),
   findModels: (find: string, sort: string, next = "") => call<{ models: Found[]; next: string | null }>("/hub/search", { find, sort, next }),
@@ -653,10 +688,30 @@ export function lighter(chat: Chat, size: number | null, besides = 0): Chat {
   return next;
 }
 
+/** Goes before what you said in the middle of a job, or a small model may drop the job for it. */
+const ADDED = "(The user says this while you are at work. Take it into account and carry on with the job, unless it tells you to do something else.)";
+
+type Part = { type: string; [more: string]: unknown };
+/** A message of yours as a model is sent it. */
+function yours(m: Message): string | Part[] {
+  const media: Part[] = [
+    ...(m.files ?? []).filter((f) => f.kind !== "text").map((f) => (f.kind === "image" ? { type: "image_url", image_url: { url: f.data } } : { type: "input_audio", input_audio: { data: f.data.split(",")[1], format: "wav" } })),
+    ...(m.images ?? []).map((url) => ({ type: "image_url", image_url: { url } })),
+  ];
+  return media.length ? [{ type: "text", text: wording(m) }, ...media] : wording(m);
+}
+
 /** A chat as a model is sent it. `local`: to the engine here, which wants to see what was thought between tools. */
 export function asSent(chat: Chat, size: number | null = null, local = false): unknown[] {
   const system = standing(chat);
-  const out: unknown[] = system ? [{ role: "system", content: system }] : [];
+  const out: { role: string; content: string | Part[]; [more: string]: unknown }[] = system ? [{ role: "system", content: system }] : [];
+  // Many models take no two messages of yours in a row, as after a reply stopped before its first word.
+  const say = (content: string | Part[]) => {
+    const last = out.at(-1);
+    if (last?.role !== "user") return out.push({ role: "user", content });
+    const parts = (c: string | Part[]) => (typeof c === "string" ? [{ type: "text", text: c }] : c);
+    last.content = typeof last.content === "string" && typeof content === "string" ? `${last.content}\n\n${content}` : [...parts(last.content), ...parts(content)];
+  };
   for (const m of chat.messages.slice(chat.condensed?.upTo ?? 0)) {
     for (const step of m.steps ?? []) {
       out.push({
@@ -668,14 +723,11 @@ export function asSent(chat: Chat, size: number | null = null, local = false): u
       for (const c of step.calls) out.push({ role: "tool", tool_call_id: c.id, content: resultFor(c, roomFor(size)) });
       // Few models take pictures from a tool itself, but any that sees takes them from you.
       const pictures = step.calls.filter((c) => !c.dropped).flatMap((c) => c.images ?? []);
-      if (pictures.length) out.push({ role: "user", content: [{ type: "text", text: "(What the tool gave back as a picture.)" }, ...pictures.map((url) => ({ type: "image_url", image_url: { url } }))] });
+      if (pictures.length) say([{ type: "text", text: "(What the tool gave back as a picture.)" }, ...pictures.map((url) => ({ type: "image_url", image_url: { url } }))]);
+      for (const added of step.said ?? []) say(yours({ ...added, text: `${ADDED}\n\n${added.text}` }));
     }
-    if (m.role === "assistant" && !m.text) continue;
-    const media = [
-      ...(m.files ?? []).filter((f) => f.kind !== "text").map((f) => (f.kind === "image" ? { type: "image_url", image_url: { url: f.data } } : { type: "input_audio", input_audio: { data: f.data.split(",")[1], format: "wav" } })),
-      ...(m.images ?? []).map((url) => ({ type: "image_url", image_url: { url } })),
-    ];
-    out.push({ role: m.role, content: media.length ? [{ type: "text", text: wording(m) }, ...media] : wording(m) });
+    if (m.role === "user") say(yours(m));
+    else if (m.text) out.push({ role: m.role, content: m.text });
   }
   return out;
 }
@@ -744,7 +796,7 @@ export async function ask(
   });
   if (!answer.ok || !answer.body) throw new Error((await answer.json().catch(() => ({}))).error ?? "The model did not answer.");
   // Said once, for what was just given, and not again with every reply after it.
-  const given = chat.messages.slice(-2).some((m) => m.images?.length || m.files?.some((f) => f.kind !== "text") || m.steps?.some((s) => s.calls.some((c) => c.images?.length)));
+  const given = chat.messages.slice(-2).some((m) => m.images?.length || m.files?.some((f) => f.kind !== "text") || m.steps?.some((s) => s.calls.some((c) => c.images?.length) || s.said?.some((a) => a.files?.some((f) => f.kind !== "text"))));
   if (given && answer.headers.get("x-pictures-left-out")) on({ note: "This model cannot take pictures or sound, so it was sent the words only." });
 
   const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
