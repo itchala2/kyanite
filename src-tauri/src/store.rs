@@ -15,6 +15,25 @@ pub struct Place {
     /// The name of the environment variable that holds its key. The key itself is never kept here.
     #[serde(default)]
     pub api_key_env: String,
+    /// An engine somebody added, shown under Engine and not among the other places.
+    #[serde(default)]
+    pub engine: bool,
+    /// What starts it, as typed. Empty: whoever uses it starts it.
+    #[serde(default)]
+    pub command: String,
+}
+
+impl Place {
+    pub fn address(&self, path: &str) -> String {
+        format!("{}/v1/{path}", self.base_url.trim_end_matches('/').trim_end_matches("/v1"))
+    }
+
+    pub fn with_key(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match std::env::var(&self.api_key_env) {
+            Ok(key) if !self.api_key_env.is_empty() => request.bearer_auth(key),
+            _ => request,
+        }
+    }
 }
 
 /// How one model is started. What is left out is worked out by the engine.
@@ -25,6 +44,12 @@ pub struct Tuning {
     pub gpu_layers: Option<u32>,
     /// Keeps the chat memory at half the size, for a little less exactness.
     pub small_memory: bool,
+    /// Keeps the experts a model uses most on the graphics card, and the rest in ordinary memory.
+    pub expert_cache: bool,
+    /// Guesses the next words and has the model check them.
+    pub guess: bool,
+    /// A helper file somebody chose for that. Empty: the one beside the model, if there is one.
+    pub helper: String,
     /// More llama-server flags, as typed.
     pub extra: String,
     /// The add-ons (LoRAs) it is loaded with.

@@ -208,7 +208,7 @@ function Progress({ of: d, onLook, onUse, onError }: { of: Download; onLook: () 
         {active(d) && <button onClick={() => does("pause")}>Pause</button>}
         {d.stage === "paused" && <button onClick={() => does("resume")}>Continue</button>}
         {d.stage === "failed" && <button onClick={() => does("resume")}>Try again</button>}
-        {d.stage === "done" && onUse && <button onClick={() => onUse(d.file)}>Use it in a chat</button>}
+        {d.stage === "done" && onUse && !d.helper && <button onClick={() => onUse(d.file)}>Use it in a chat</button>}
         {d.stage === "done" ? <button onClick={() => does("remove")}>Hide</button> : <button onClick={() => (sure || !d.done ? does("remove") : setSure(true))}>{sure ? "Yes, throw away what's here" : "Cancel"}</button>}
         {sure && d.stage !== "done" && <button onClick={() => setSure(false)}>Keep it</button>}
       </div>

@@ -66,6 +66,8 @@ impl Download {
             "id": self.id, "model": self.model, "name": self.name, "stage": self.stage, "done": self.done, "total": self.total(), "speed": self.speed, "problem": self.problem,
             // The file it is loaded from, as `models.rs` names it.
             "file": self.pieces.first().map(|p| self.place(p)),
+            // It only helps a model along, and is none itself.
+            "helper": self.pieces.first().is_some_and(|p| crate::models::guesses_for(p.name().trim_end_matches(".gguf")).is_some()),
         })
     }
 }

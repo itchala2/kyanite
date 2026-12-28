@@ -3592,3 +3592,13 @@ kbd {
   color: var(--kyanite-pale);
   font-size: 11.5px;
 }
+
+.engine-does {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.set-row p .is-bad {
+  color: var(--bad);
+}

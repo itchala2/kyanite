@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{downloads::Downloads, engine::{self, Engine, Info, Stage}, hub, prism::Link, models::{self, Model}, originals, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Place, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
+use crate::{downloads::Downloads, engine::{self, Engine, Info, Stage}, hub, prism::Link, models::{self, Model}, originals, others::{self, Others}, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -34,6 +34,7 @@ pub struct State {
     pub updates: Arc<Updates>,
     pub downloads: Arc<Downloads>,
     pub engine: Arc<Engine>,
+    pub others: Arc<Others>,
     pub ear: Arc<Ear>,
     http: reqwest::Client,
     pub tools: Arc<Hub>,
@@ -49,7 +50,7 @@ impl State {
         // No proxy: what is said here goes to the address chosen and nowhere in between.
         let http = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).build().unwrap();
         let engine = Arc::new(Engine::new());
-        State { pass: engine::secret().into(), setup: Arc::default(), updates: Arc::default(), downloads: Arc::new(Downloads::new(hub::hub(), store::root().join("downloads.json"))), door: Arc::new(Door::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
+        State { pass: engine::secret().into(), setup: Arc::default(), updates: Arc::default(), downloads: Arc::new(Downloads::new(hub::hub(), store::root().join("downloads.json"))), door: Arc::new(Door::new(engine.clone(), http.clone())), others: Arc::new(Others::new(engine.clone(), http.clone())), engine, bench: Arc::default(), sent: Arc::default(), ear: Arc::new(Ear::new()), prism: Arc::new(Link::new(http.clone())), http, tools: Arc::new(Hub::new()) }
     }
 }
 
@@ -119,6 +120,8 @@ pub async fn serve(state: State) {
         .route("/api/storage/clear-undo", post(clear_undo))
         .route("/api/load", post(load))
         .route("/api/unload", post(|s: Ctx| async move { s.engine.stop(); Json(json!({})) }))
+        .route("/api/other/{what}", post(other))
+        .route("/api/helper/{what}", post(helper))
         .route("/api/chat", post(chat))
         .route("/api/answer-now", post(answer_now))
         .route("/api/count", post(count))
@@ -168,24 +171,12 @@ pub async fn serve(state: State) {
 }
 
 async fn overview(s: Ctx) -> Json<Value> {
-    Json(json!({ "engine": s.engine.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": speech::stands(), "setup": s.setup.status(), "update": s.updates.status(), "downloads": s.downloads.list() }))
-}
-
-fn address(place: &Place, path: &str) -> String {
-    let base = place.base_url.trim_end_matches('/').trim_end_matches("/v1");
-    format!("{base}/v1/{path}")
-}
-
-fn with_key(request: reqwest::RequestBuilder, place: &Place) -> reqwest::RequestBuilder {
-    match std::env::var(&place.api_key_env) {
-        Ok(key) if !place.api_key_env.is_empty() => request.bearer_auth(key),
-        _ => request,
-    }
+    Json(json!({ "engine": s.engine.status(), "other": s.others.status(), "installed": engine::find(), "home": store::root(), "tools": s.tools.version(), "prism": s.prism.near(), "running": s.bench.list(), "speech": speech::stands(), "setup": s.setup.status(), "update": s.updates.status(), "downloads": s.downloads.list() }))
 }
 
 fn local_models(settings: &Settings) -> Value {
     let found = models::find(&settings.model_folders);
-    let mut models: Vec<Value> = found.models.into_iter().map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some(), "family": m.family })).collect();
+    let mut models: Vec<Value> = found.models.into_iter().map(|m| json!({ "place": HERE, "placeLabel": "This PC", "id": m.id, "name": m.name, "size": m.size, "vision": m.eyes.is_some(), "family": m.family, "experts": m.experts, "helper": m.guesser.as_ref().and_then(|g| g.file_name()).map(|n| n.to_string_lossy().into_owned()), "guess": if m.guesser.is_some() { Some("file") } else { m.guesses.then_some("inside") } })).collect();
     // Shown after the rest, and only to look at: nothing that loads a model knows of them.
     models.extend(found.raw.into_iter().map(|r| json!({ "place": HERE, "placeLabel": "This PC", "id": r.id, "name": r.name, "size": r.size, "vision": r.sees, "family": r.family, "raw": { "files": r.files, "context": r.context } })));
     json!({ "models": models, "loras": found.loras, "offline": [] })
@@ -198,18 +189,24 @@ async fn all_models(s: Ctx) -> Json<Value> {
     let mut all = local_models(&settings);
     let mut list = vec![];
     let mut asks = vec![];
+    let seen = others::seen();
     for place in settings.places {
-        let ask = with_key(s.http.get(address(&place, "models")), &place).timeout(Duration::from_secs(4)).send();
+        // One that Kyanite starts need not run to be chosen from.
+        let kept = (!place.command.is_empty()).then(|| seen.get(&place.id).map(|s| s.models.clone()).unwrap_or_default());
+        let http = s.http.clone();
         asks.push(tokio::spawn(async move {
-            let found: Option<Value> = async { ask.await.ok()?.error_for_status().ok()?.json().await.ok() }.await;
+            let found = match kept {
+                Some(kept) => Some(kept),
+                None => others::models(&http, &place).await,
+            };
             (place, found)
         }));
     }
     let mut offline = vec![];
     for ask in asks {
         let Ok((place, found)) = ask.await else { continue };
-        match found.as_ref().and_then(|v| v["data"].as_array()) {
-            Some(data) => list.extend(data.iter().filter_map(|m| m["id"].as_str()).map(|id| json!({ "place": place.id, "placeLabel": place.label, "id": id, "name": id, "vision": null }))),
+        match found {
+            Some(names) => list.extend(names.iter().map(|id| json!({ "place": place.id, "placeLabel": place.label, "id": id, "name": id, "vision": null }))),
             None => offline.push(place.label),
         }
     }
@@ -256,7 +253,8 @@ async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
         return Err(wrong("The key should be at least 8 letters."));
     }
     for place in &settings.places {
-        if !(place.base_url.starts_with("http://") || place.base_url.starts_with("https://")) {
+        let found_by_itself = place.base_url.is_empty() && !place.command.is_empty();
+        if !(found_by_itself || place.base_url.starts_with("http://") || place.base_url.starts_with("https://")) {
             return Err(wrong(format!("The address of {} should start with http:// or https://", place.label)));
         }
         if place.id.is_empty() || place.id == HERE || settings.places.iter().filter(|p| p.id == place.id).count() > 1 {
@@ -275,6 +273,10 @@ async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
     store::save_settings(&settings).map_err(wrong)?;
     s.tools.sync();
     s.door.sync();
+    let running = s.others.status();
+    if running.id.is_some_and(|id| !settings.places.iter().any(|p| p.id == id && p.engine)) {
+        s.others.stop();
+    }
     if settings.speech_model != before {
         s.ear.change();
     }
@@ -309,7 +311,12 @@ async fn call_tool(s: Ctx, Json(body): Json<Value>) -> Json<Value> {
 }
 
 async fn pick(Json(body): Json<Value>) -> Json<Value> {
-    let picked = rfd::AsyncFileDialog::new().set_title(body["title"].as_str().unwrap_or("Choose a folder with models in it")).pick_folder().await;
+    let ask = rfd::AsyncFileDialog::new().set_title(body["title"].as_str().unwrap_or("Choose a folder with models in it"));
+    // `kind` is how the names of the files to choose from end. Without it, a folder is chosen.
+    let picked = match body["kind"].as_str() {
+        Some(kind) => ask.add_filter(kind, &[kind]).pick_file().await,
+        None => ask.pick_folder().await,
+    };
     Json(json!({ "path": picked.map(|p| p.path().to_string_lossy().into_owned()) }))
 }
 
@@ -407,6 +414,50 @@ async fn sent(s: Ctx, Path(chat): Path<String>) -> Answer {
 
 fn local(id: &str) -> Result<Model, Problem> {
     models::find(&store::settings().model_folders).models.into_iter().find(|m| m.id == id).ok_or_else(|| wrong("That model is no longer in your model folders."))
+}
+
+/// Looks for a small file that guesses ahead for a model here, or fetches it to beside that model.
+async fn helper(s: Ctx, Path(what): Path<String>, Json(ask): Json<Value>) -> Answer {
+    let model = models::find(&store::settings().model_folders).models.into_iter().find(|m| ask["model"] == json!(m.id)).ok_or_else(|| wrong("That model is not in your model folders any more."))?;
+    // Where it came from is told by the folders it is in: maker/name.
+    let folder = std::path::Path::new(&model.id).parent().unwrap_or(std::path::Path::new(""));
+    let up = folder.parent();
+    let (name, maker) = (folder.file_name(), up.and_then(|p| p.file_name()));
+    let (Some(name), Some(maker), Some(into)) = (name, maker, up.and_then(|p| p.parent())) else { return Ok(Json(json!({ "helper": null }))) };
+    let id = format!("{}/{}", maker.to_string_lossy(), name.to_string_lossy());
+    let found = match hub::guesser(&id, &model.name).await {
+        Ok(found) => found,
+        // It was put there by hand, in folders called something else.
+        Err(why) if why == hub::NO_SUCH || hub::named(&id).is_err() => None,
+        Err(why) => return Err(wrong(why)),
+    };
+    if what == "look" {
+        return Ok(Json(json!({ "helper": found.map(|(_, p)| json!({ "name": p.name(), "size": p.size })) })));
+    }
+    let (rev, piece) = found.ok_or_else(|| wrong("There is no helper file for this model."))?;
+    let version = hub::Version { name: piece.name().into(), kind: String::new(), bits: 0, size: piece.size, pieces: vec![piece], eyes: None };
+    s.downloads.start(&id, &rev, version, false, into).map_err(wrong)?;
+    Ok(Json(json!({})))
+}
+
+/// Starts or ends an engine somebody added.
+async fn other(s: Ctx, Path(what): Path<String>, Json(body): Json<Value>) -> Answer {
+    match what.as_str() {
+        "start" | "test" => {
+            let place = store::settings().places.into_iter().find(|p| body["id"] == p.id.as_str()).ok_or_else(|| wrong("That engine is no longer in Settings."))?;
+            if s.others.taken(&place) {
+                return Err(Problem(StatusCode::CONFLICT, "A model is in the middle of a reply. Wait for it, or stop it.".into()));
+            }
+            if what == "test" {
+                return s.others.test(&place).await.map(Json).map_err(wrong);
+            }
+            s.others.start(&place);
+        }
+        "stop" => s.others.stop(),
+        "log" => return Ok(Json(json!(s.others.log()))),
+        _ => return Err(wrong("There is nothing by that name.")),
+    }
+    Ok(Json(json!({})))
 }
 
 async fn load(s: Ctx, Json(body): Json<Value>) -> Answer {
@@ -611,13 +662,20 @@ async fn chat(s: Ctx, Json(mut body): Json<Value>) -> Result<Response, Problem> 
         s.http.post(format!("http://127.0.0.1:{}/v1/chat/completions", engine.port)).bearer_auth(engine.key)
     } else {
         let settings = store::settings();
-        let place = settings.places.iter().find(|p| p.id == place).ok_or_else(|| wrong("That place is no longer in Settings."))?;
+        let mut place = settings.places.into_iter().find(|p| p.id == place).ok_or_else(|| wrong("That place is no longer in Settings."))?;
+        if !place.command.is_empty() {
+            if s.others.taken(&place) {
+                return Err(Problem(StatusCode::CONFLICT, "Another model is in the middle of a reply, in another window or for another program. Wait for it, or stop it.".into()));
+            }
+            answering = Some(s.others.answering());
+            place = s.others.ready(&place).await.map_err(|why| Problem(StatusCode::SERVICE_UNAVAILABLE, why))?;
+        }
         if effort == "off" {
             body["reasoning_effort"] = json!("none");
         } else if EFFORTS.contains(&effort.as_str()) {
             body["reasoning_effort"] = json!(effort);
         }
-        with_key(s.http.post(address(place, "chat/completions")), place)
+        place.with_key(s.http.post(place.address("chat/completions")))
     };
 
     if !chat.is_empty() {
@@ -683,8 +741,8 @@ mod tests {
     #[test]
     fn addresses_work_with_and_without_v1() {
         for base in ["http://10.0.0.2:8080", "http://10.0.0.2:8080/", "http://10.0.0.2:8080/v1", "http://10.0.0.2:8080/v1/"] {
-            let place = Place { id: "b".into(), label: "Blade".into(), base_url: base.into(), api_key_env: String::new() };
-            assert_eq!(address(&place, "models"), "http://10.0.0.2:8080/v1/models");
+            let place = crate::store::Place { id: "b".into(), label: "Blade".into(), base_url: base.into(), api_key_env: String::new(), engine: false, command: String::new() };
+            assert_eq!(place.address("models"), "http://10.0.0.2:8080/v1/models");
         }
     }
 

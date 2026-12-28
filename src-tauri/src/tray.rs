@@ -1,6 +1,6 @@
 //! The system tray icon, for when Kyanite goes on without its window.
 
-use crate::{engine::{Engine, Stage}, models};
+use crate::{engine::{Engine, Stage}, models, others::Others};
 use std::{path::Path, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc}, time::Duration};
 use tauri::{image::Image, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Emitter, Manager};
 
@@ -8,6 +8,7 @@ const ID: &str = "kyanite";
 
 pub struct Tray {
     engine: Arc<Engine>,
+    others: Arc<Others>,
     /// The setting: closing the window leaves the app running.
     keep: AtomicBool,
     /// The window is closed and the app is not.
@@ -15,8 +16,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(engine: Arc<Engine>) -> Self {
-        Tray { engine, keep: false.into(), away: false.into() }
+    pub fn new(engine: Arc<Engine>, others: Arc<Others>) -> Self {
+        Tray { engine, others, keep: false.into(), away: false.into() }
     }
 
     pub fn is_away(&self) -> bool {
@@ -66,10 +67,10 @@ fn quit(app: &AppHandle) {
     });
 }
 
-/// Keeps the icon in step with the engine.
+/// Keeps the icon in step with the engines.
 pub async fn watch(app: AppHandle) {
-    let mut news = app.state::<Tray>().engine.watch();
-    while news.changed().await.is_ok() {
+    let (mut news, mut other) = (app.state::<Tray>().engine.watch(), app.state::<Tray>().others.watch());
+    while tokio::select! { a = news.changed() => a.is_ok(), b = other.changed() => b.is_ok() } {
         let on = app.clone();
         let _ = app.run_on_main_thread(move || draw(&on));
     }
@@ -92,7 +93,11 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
     let (loaded, says) = match now.stage {
         Stage::Ready => (true, format!("Kyanite · {name} is loaded")),
         Stage::Loading => (true, format!("Kyanite · {name} is loading")),
-        Stage::Idle | Stage::Failed => (false, "Kyanite · no model loaded".into()),
+        // An engine somebody added.
+        Stage::Idle | Stage::Failed => match tray.others.name() {
+            Some(name) => (true, format!("Kyanite · {name} is running")),
+            None => (false, "Kyanite · no model loaded".into()),
+        },
     };
     let menu = Menu::with_items(app, &[
         &MenuItem::with_id(app, "open", "Open Kyanite", true, None::<&str>)?,
@@ -111,7 +116,10 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => back(app.clone()),
-            "free" => app.state::<Tray>().engine.stop(),
+            "free" => {
+                app.state::<Tray>().engine.stop();
+                app.state::<Tray>().others.stop();
+            }
             "quit" => quit(app),
             _ => {}
         })

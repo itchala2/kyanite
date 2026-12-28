@@ -17,6 +17,7 @@
 //! - `speech`: turns what is said into text
 //! - `tools`: MCP servers, and using their tools
 //! - `originals`: the files put in chats, whole
+//! - `others`: engines somebody added themself
 //! - `prism`: tells Kyanite Prism about the chats, while it is open
 //! - `tray`: the system tray icon, for when the window is closed and the app is not
 //! - `update`: looks for a newer Kyanite and puts it in place
@@ -30,6 +31,7 @@ mod engine;
 mod fetch;
 mod hub;
 mod originals;
+mod others;
 mod prism;
 mod models;
 mod server;
@@ -116,7 +118,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::back(app.clone())))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Pass(state.pass.clone()))
-        .manage(tray::Tray::new(state.engine.clone()))
+        .manage(tray::Tray::new(state.engine.clone(), state.others.clone()))
         .invoke_handler(tauri::generate_handler![dress, pass, tray::keep, tray::away, tray::back])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -126,6 +128,7 @@ pub fn run() {
                 tauri::async_runtime::spawn_blocking(|| originals::sweep(&[]));
                 tauri::async_runtime::spawn(state.prism.clone().watch(state.tools.clone()));
                 state.downloads.go_on();
+                tauri::async_runtime::spawn(state.others.clone().mind());
                 state.setup.renew(state.engine.clone());
                 tauri::async_runtime::spawn(state.updates.clone().watch(handle));
                 server::serve(state).await;

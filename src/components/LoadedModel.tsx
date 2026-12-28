@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, type Loaded, type Lora, type Model, type Overview, type Settings } from "../lib/api";
-import { size } from "../lib/chats";
+import { api, type Loaded, type Lora, type Model, type Overview, type Place, type Settings, spilled } from "../lib/api";
 import { Row } from "./Fields";
 
+/** Bytes as the gigabytes graphics cards are sold in. */
+const gb = (bytes: number) => (bytes / 2 ** 30).toFixed(1).replace(/\.0$/, "");
+
 /** The model in memory now, and what it takes. */
-export function LoadedModel({ overview, models, onProblem }: { overview: Overview | null; models: Model[]; onProblem: (why: string) => void }) {
+export function LoadedModel({ overview, models, places, onProblem }: { overview: Overview | null; models: Model[]; places: Place[]; onProblem: (why: string) => void }) {
   const [now, setNow] = useState<Loaded | null>(null);
   const engine = overview?.engine;
   const up = engine?.stage === "ready" || engine?.stage === "loading";
@@ -20,6 +22,18 @@ export function LoadedModel({ overview, models, onProblem }: { overview: Overvie
     };
   }, [up]);
   const model = models.find((m) => m.id === engine?.model);
+  const other = overview?.other;
+  const added = places.find((p) => p.id === other?.id);
+  if (!up && added && (other!.stage === "ready" || other!.stage === "loading"))
+    return (
+      <div className="card">
+        <Row title={added.label} about={other!.stage === "ready" ? "Running." : "Starting."}>
+          <button className="button" onClick={() => api.stopEngine().catch((e: Error) => onProblem(e.message))}>
+            Stop
+          </button>
+        </Row>
+      </div>
+    );
   if (!up)
     return (
       <div className="card">
@@ -30,7 +44,7 @@ export function LoadedModel({ overview, models, onProblem }: { overview: Overvie
   const share = (bytes: number) => `${Math.min(100, (bytes / now!.total) * 100)}%`;
   return (
     <div className="card">
-      <Row title={model?.name ?? "A model"} about={engine!.stage === "loading" ? "Loading." : `Loaded, and remembers ${engine!.info?.context.toLocaleString() ?? "?"} tokens.`}>
+      <Row title={model?.name ?? "A model"} about={engine!.stage === "loading" ? "Loading." : engine!.gpu ? [`GPU ${engine!.gpu.percent}%`, engine!.gpu.layers && `${engine!.gpu.layers.join("/")} layers`].filter(Boolean).join(" · ") : "Loaded."}>
         <button className="button" onClick={() => api.unload().catch((e: Error) => onProblem(e.message))}>
           Unload
         </button>
@@ -39,17 +53,14 @@ export function LoadedModel({ overview, models, onProblem }: { overview: Overvie
         <div className="set-row is-wide">
           {now.total > 0 && now.card !== null && (
             <>
-              <div className="context-bar">
+              <div className="context-bar" title={`Other programs: ${gb(others)} GB`}>
                 <i className="tone-4" style={{ width: share(now.card) }} />
                 <i className="tone-6" style={{ width: share(others) }} />
               </div>
-              <p>
-                {size(now.card)} of {size(now.total)} on the {now.cards.join(" and ")}. Other programs use {size(others)} of it.
-              </p>
             </>
           )}
-          {now.ram !== null && <p>{size(now.ram)} of ordinary memory (RAM).</p>}
-          {(now.lent ?? 0) > 400_000_000 && <p className="is-bad">The graphics card is full, so {size(now.lent!)} of what belongs on it is in ordinary memory, which is much slower. A smaller chat memory or fewer layers on the card should help.</p>}
+          <p title={now.cards.join(" and ")}>{[now.total > 0 && now.card !== null && `VRAM ${gb(now.card)} / ${gb(now.total)} GB`, now.ram !== null && `RAM ${gb(now.ram)} GB`].filter(Boolean).join(" · ")}</p>
+          {spilled(now, engine?.gpu) && <p className="is-bad">VRAM full · {gb(now.lent!)} GB spilled to RAM</p>}
         </div>
       )}
     </div>

@@ -21,6 +21,12 @@ export interface Model {
   family?: string;
   /** In the safetensors format, which the engine cannot read: it can be looked at and not used. */
   raw?: { files: number; context: number | null };
+  /** Made of experts, of which it uses a few at a time. */
+  experts?: boolean;
+  /** What guesses ahead for it: part of the model, or a file beside it. */
+  guess?: "inside" | "file" | null;
+  /** What that file is called. */
+  helper?: string | null;
 }
 
 /** The models that can be talked to. */
@@ -54,6 +60,10 @@ export interface Loaded {
   lent: number | null;
   ram: number | null;
 }
+
+/** The card had no room for all that was put on it. A little is always lent, and a model whose layers are all
+ *  split (`layers` is null) keeps the rest in such memory on purpose. The engine's own fitting leaves 1 GB free. */
+export const spilled = (now: Loaded, gpu: EngineStatus["gpu"] | undefined) => !!gpu?.layers && (now.lent ?? 0) > 400e6 && now.total - (now.all ?? 0) < 700e6;
 
 export interface Skill {
   /** The folder it is in. */
@@ -154,6 +164,18 @@ export interface EngineStatus {
   info: Info | null;
   /** The llama.cpp it runs on. One put in place since is used from the next load on. */
   version: string | null;
+  /** How much of it is on the graphics card, and how many of its layers out of how many. */
+  gpu: { percent: number; layers: [number, number] | null } | null;
+  /** The helper file, if it was made for another model. Then nothing guesses ahead. */
+  misfit: string | null;
+}
+
+/** The engine you added that is running, or on its way. */
+export interface OtherStatus {
+  id: string | null;
+  stage: EngineStatus["stage"];
+  problem: string | null;
+  address: string;
 }
 
 export interface Info {
@@ -195,6 +217,7 @@ export interface NewEngine {
 
 export interface Overview {
   engine: EngineStatus;
+  other: OtherStatus;
   /** Where the engine is, or null when there is none. */
   installed: string | null;
   /** The folder everything is kept in. */
@@ -281,6 +304,8 @@ export interface Download {
   problem: string | null;
   /** What it is called among the models here, once it is done. */
   file: string;
+  /** It only helps a model along. */
+  helper: boolean;
 }
 
 /** What this PC has, in bytes. 0: not known, or none. */
@@ -326,9 +351,17 @@ export interface Place {
   label: string;
   base_url: string;
   api_key_env: string;
+  /** An engine you added, and not one of the other places. */
+  engine: boolean;
+  /** What starts it. Empty: you do. */
+  command: string;
 }
 
 export interface Tuning {
+  expert_cache: boolean;
+  guess: boolean;
+  /** A helper file you chose. Empty: the one beside the model, if there is one. */
+  helper: string;
   context: number | null;
   gpu_layers: number | null;
   small_memory: boolean;
@@ -589,9 +622,17 @@ export const api = {
   settings: () => call<Settings>("/settings"),
   /** Changes the parts given and leaves the rest. */
   saveSettings: (settings: Partial<Settings>) => call<Settings>("/settings", settings),
-  pick: (title: string) => call<{ path: string | null }>("/pick", { title }),
+  /** Asks for a folder, or with `kind` for a file whose name ends in that. */
+  pick: (title: string, kind?: string) => call<{ path: string | null }>("/pick", { title, kind }),
   load: (model: string) => call("/load", { model }),
   unload: () => call("/unload", {}),
+  startEngine: (id: string) => call("/other/start", { id }),
+  stopEngine: () => call("/other/stop", {}),
+  engineLog: () => call<string[]>("/other/log", {}),
+  /** Starts it and has it say something. Takes as long as that takes. */
+  testEngine: (id: string) => call<{ models: string[]; address: string }>("/other/test", { id }),
+  findHelper: (model: string) => call<{ helper: { name: string; size: number } | null }>("/helper/look", { model }),
+  getHelper: (model: string) => call("/helper/get", { model }),
   chats: (find = "") => call<ChatLine[]>(`/chats?find=${encodeURIComponent(find)}`),
   count: (model: string, messages: unknown[], tools: Offered[], texts: Record<string, string>) => call<Count>("/count", { model, messages, tools: asOffered(tools), texts }),
   tools: () => call<Record<string, ServerState>>("/tools"),

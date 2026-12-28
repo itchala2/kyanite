@@ -29,11 +29,13 @@ pub fn named(id: &str) -> Result<(&str, &str), String> {
     id.split_once('/').filter(|(maker, name)| good(maker) && good(name)).ok_or_else(|| "That is not the name of a model on Hugging Face.".into())
 }
 
+pub const NO_SUCH: &str = "Hugging Face has no such model, or keeps it for people with an account.";
+
 async fn ask(http: &Client, url: Url) -> Result<reqwest::Response, String> {
     let answer = http.get(url).send().await.map_err(|e| format!("Hugging Face could not be asked: {}.", fetch::plainly(e)))?;
     match answer.status().as_u16() {
         200..=299 => Ok(answer),
-        401 | 403 | 404 => Err("Hugging Face has no such model, or keeps it for people with an account.".into()),
+        401 | 403 | 404 => Err(NO_SUCH.into()),
         429 => Err("Hugging Face asks to wait a few minutes before looking for more.".into()),
         code => Err(format!("Hugging Face is having trouble right now ({code}).")),
     }
@@ -230,7 +232,7 @@ fn safe(path: &str) -> bool {
 }
 
 /// `Model-UD-Q4_K_M` → (`UD-Q4_K_M`, 4).
-fn squeezed(stem: &str) -> (String, u8) {
+pub fn squeezed(stem: &str) -> (String, u8) {
     let parts: Vec<&str> = stem.split(['-', '.']).collect();
     for (n, part) in parts.iter().enumerate().rev() {
         let up = part.to_uppercase();
@@ -259,13 +261,16 @@ fn helper(path: &str) -> bool {
     parts.iter().any(|p| HELPERS.contains(p)) || HELPERS.iter().any(|h| name.strip_prefix(h).is_some_and(|rest| rest.starts_with(['-', '_', '.'])))
 }
 
-/// Puts the files of a model together into the versions there are of it.
-pub fn versions(tree: &Value) -> Vec<Version> {
-    let pieces = tree.as_array().into_iter().flatten().filter_map(|f| {
+fn pieces(tree: &Value) -> impl Iterator<Item = Piece> + '_ {
+    tree.as_array().into_iter().flatten().filter_map(|f| {
         let path = f["path"].as_str().filter(|p| p.to_lowercase().ends_with(".gguf") && safe(p))?;
         Some(Piece { path: path.into(), size: f["size"].as_u64()?, sum: f["lfs"]["oid"].as_str().filter(|s| s.len() == 64)?.into() })
-    });
-    let (eyes, pieces): (Vec<_>, Vec<_>) = pieces.filter(|p| !helper(&p.path)).partition(|p| p.name().to_lowercase().contains("mmproj"));
+    })
+}
+
+/// Puts the files of a model together into the versions there are of it.
+pub fn versions(tree: &Value) -> Vec<Version> {
+    let (eyes, pieces): (Vec<_>, Vec<_>) = pieces(tree).filter(|p| !helper(&p.path)).partition(|p| p.name().to_lowercase().contains("mmproj"));
     let sight = |folder: &str| {
         // The exact one is small already, and squeezed ones see worse for next to no room saved.
         let rank = |p: &&Piece| {
@@ -326,6 +331,29 @@ pub async fn files(id: &str) -> Result<(String, Vec<Version>), String> {
     let rev = fixed(&about)?;
     let tree = tree(&http, id, &rev).await?;
     Ok((rev, versions(&tree)))
+}
+
+/// The small file on this page that guesses ahead for a model called `name`, and the state of the page it is in.
+pub async fn guesser(id: &str, name: &str) -> Result<Option<(String, Piece)>, String> {
+    named(id)?;
+    let http = fetch::client()?;
+    let about = read(ask(&http, address(&format!("models/{id}"), &[])?).await?).await?;
+    let rev = fixed(&about)?;
+    let tree = tree(&http, id, &rev).await?;
+    Ok(best_guesser(&tree, name).map(|piece| (rev, piece)))
+}
+
+fn best_guesser(tree: &Value, name: &str) -> Option<Piece> {
+    let low = name.to_lowercase();
+    let rank = |p: &Piece| {
+        let of = p.name().to_lowercase();
+        let way = crate::models::GUESSERS.iter().position(|start| of.starts_with(start));
+        // Exact enough, and small. The one laid out at the front is its maker's choice.
+        (way, !p.folder().is_empty(), !of.contains("q8"), p.size)
+    };
+    pieces(tree)
+        .filter(|p| crate::models::guesses_for(p.name()[..p.name().len() - 5].as_ref()).is_some_and(|of| crate::models::is_of(&low, &of)))
+        .min_by_key(rank)
 }
 
 /// The state of a model now, by its number, so what is fetched later is what was looked at.
@@ -466,6 +494,13 @@ mod tests {
 
     fn tree_of(files: &[(&str, u64)]) -> Value {
         files.iter().map(|(path, size)| json!({ "type": "file", "path": path, "size": size, "lfs": { "oid": "a".repeat(64) } })).collect()
+    }
+
+    #[test]
+    fn the_right_helper_is_picked() {
+        let page = tree_of(&[("Big-7B-Q4_0.gguf", 25), ("MTP/mtp-Big-7B-Q8_0.gguf", 2), ("MTP/mtp-Big-7B-F16.gguf", 4), ("MTP/dflash-Big-7B-Q8_0.gguf", 1), ("mtp-Big-70B-Q8_0.gguf", 9), ("imatrix.gguf", 1)]);
+        assert_eq!(best_guesser(&page, "Big-7B-Q4_0").map(|p| p.path), Some("MTP/mtp-Big-7B-Q8_0.gguf".into()));
+        assert_eq!(best_guesser(&page, "Small-1B-Q4_0"), None);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 use crate::{models::Model, store::{self, Settings}};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::VecDeque, path::{Path, PathBuf}, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Mutex}, time::Duration};
+use regex::Regex;
+use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, LazyLock, Mutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncRead, BufReader}, process::Command, sync::{oneshot, watch}};
 
 /// What the engine says about the model it has loaded.
@@ -54,6 +55,10 @@ pub struct Status {
     pub model: Option<String>,
     pub problem: Option<String>,
     pub info: Option<Info>,
+    /// How much of it is on the graphics card. None until the engine has said.
+    pub gpu: Option<OnCard>,
+    /// The helper file that was to guess ahead, if it was made for another model. Then nothing guesses.
+    pub misfit: Option<String>,
     /// The folder of the llama.cpp it runs on, which is its version. A newer one is only used from the next load on.
     pub version: Option<String>,
     #[serde(skip)]
@@ -75,7 +80,7 @@ pub struct Engine {
     /// Dropped or sent to, it ends the running engine.
     halt: Mutex<Option<oneshot::Sender<()>>>,
     log: Arc<Mutex<VecDeque<String>>>,
-    /// How many replies are being written.
+    /// How many replies are being written, here or by an engine somebody added (others.rs).
     answering: Arc<AtomicUsize>,
     #[cfg(windows)]
     job: Option<win32job::Job>,
@@ -143,7 +148,9 @@ pub fn find() -> Option<PathBuf> {
 fn explain(log: &VecDeque<String>) -> String {
     let all = log.iter().map(|line| line.to_lowercase()).collect::<Vec<_>>().join("\n");
     let has = |words: &[&str]| words.iter().any(|word| all.contains(word));
-    if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
+    if has(&["failed to load draft model"]) {
+        "The helper file for Guess ahead can't be used. Choose another one in Settings, under My models.".into()
+    } else if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
         "This model needs a newer llama.cpp. Settings, under Engine, can look for one.".into()
     } else if has(&["has invalid number of dimensions"]) {
         "This model is not for chatting. It is most likely one that makes pictures or video.".into()
@@ -154,15 +161,93 @@ fn explain(log: &VecDeque<String>) -> String {
     } else if has(&["invalid magic", "failed to read magic", "corrupted", "not within the file bounds"]) {
         "This model file is damaged or incomplete. Downloading it again should fix it.".into()
     } else if has(&["error: invalid argument", "error while handling argument"]) {
-        "The engine did not accept the extra options set for this model in Settings.".into()
+        "The engine did not accept the options set for this model in Settings.".into()
     } else {
         let last = log.iter().rev().find(|line| line.to_lowercase().contains("error")).or(log.back());
         format!("The engine stopped. {}", last.map(|line| format!("Its last word was: {line}")).unwrap_or_default())
     }
 }
 
+/// How much of a model is on the graphics card.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct OnCard {
+    /// Only all of it counts as 100.
+    percent: u32,
+    /// How many of its layers are wholly on it, and how many there are. None when they are all split.
+    layers: Option<(u32, u32)>,
+}
+
+/// Works that out of what the engine says while loading. It counts a layer as on the graphics card also
+/// when its experts are not, so those are taken off again.
+#[derive(Default)]
+struct Landed {
+    /// By card, how many layers are only partly on it.
+    partly: HashMap<String, u32>,
+    /// The same, when it was asked for.
+    asked: u32,
+    told: bool,
+    /// No layer is wholly on the card, so it goes by size: this much on it, and this much not. In MiB.
+    split: Option<(f64, f64)>,
+}
+
+impl Landed {
+    fn new(how: &[String]) -> Self {
+        Landed { asked: Self::kept_off(&how.iter().map(String::as_str).collect::<Vec<_>>()), ..Default::default() }
+    }
+
+    /// Of how many layers the experts are to stay off the card.
+    fn kept_off(how: &[&str]) -> u32 {
+        if how.iter().any(|a| ["-cmoe", "--cpu-moe"].contains(a)) {
+            return u32::MAX;
+        }
+        how.iter().rposition(|a| ["-ncmoe", "--n-cpu-moe"].contains(a)).and_then(|n| how.get(n + 1)?.parse().ok()).unwrap_or(0)
+    }
+
+    fn read(&mut self, line: &str) -> Option<OnCard> {
+        static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"- (\w+) \(.*\): +\d+ layers(?: \( *(\d+) overflowing\))?,").unwrap());
+        static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"offloaded (\d+)/(\d+) layers to GPU").unwrap());
+        static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+) +(model buffer|MoE cache) size = +([\d.]+) MiB").unwrap());
+        if self.told {
+            // A second one is a small model that guesses ahead.
+            if DONE.is_match(line) {
+                self.split = None;
+            }
+            let (on, off) = self.split.as_mut()?;
+            let size = SIZE.captures(line)?;
+            let much: f64 = size[3].parse().ok()?;
+            if &size[2] == "MoE cache" {
+                // Copies of what is off it.
+                (*on, *off) = (*on + much, (*off - much).max(0.0));
+            } else if size[1].starts_with("CPU") || size[1].ends_with("Host") {
+                *off += much;
+            } else {
+                *on += much;
+            }
+            return Some(OnCard { percent: ((*on / (*on + *off) * 100.0) as u32).min(99), layers: None });
+        }
+        if let Some(card) = CARD.captures(line) {
+            self.partly.insert(card[1].into(), card.get(2).and_then(|n| n.as_str().parse().ok()).unwrap_or(0));
+            return None;
+        }
+        // What the expert cache settled on.
+        if let Some((_, how)) = line.split_once("moe_cache_fit: same as:") {
+            self.asked = self.asked.max(Self::kept_off(&how.split_whitespace().collect::<Vec<_>>()));
+            return None;
+        }
+        let done = DONE.captures(line)?;
+        let (some, all): (u32, u32) = (done[1].parse().ok()?, done[2].parse().ok()?);
+        self.told = true;
+        let on = some.saturating_sub(self.asked.max(self.partly.values().sum()));
+        if on == 0 && some > 0 {
+            self.split = Some((0.0, 0.0));
+            return None;
+        }
+        Some(OnCard { percent: if on >= all { 100 } else { on * 100 / all }, layers: Some((on, all)) })
+    }
+}
+
 /// Splits extra options as typed, keeping what is in double quotes together. Backslashes are left alone: they are in every Windows path.
-fn words(text: &str) -> Vec<String> {
+pub fn words(text: &str) -> Vec<String> {
     let (mut out, mut word, mut quoted, mut any) = (vec![], String::new(), false, false);
     for c in text.chars() {
         match c {
@@ -211,6 +296,22 @@ fn arguments(model: &Model, settings: &Settings) -> Vec<String> {
     for lora in &tuning.loras {
         args.extend(["--lora".into(), if lora.path.contains(',') { format!("\"{}\"", lora.path) } else { lora.path.clone() }]);
     }
+    if tuning.expert_cache && model.experts {
+        // It works out by itself how big the cache can be, and leaves a model that fits alone.
+        args.push("--moe-cache-fit".into());
+    }
+    if tuning.guess {
+        // Words already in the chat are always worth a guess, and cost next to nothing.
+        let mut ways = "ngram-mod".to_owned();
+        let chosen = (!tuning.helper.is_empty()).then(|| PathBuf::from(&tuning.helper));
+        if let Some(file) = chosen.as_ref().or(model.guesser.as_ref()) {
+            args.extend(["--spec-draft-model".into(), file.to_string_lossy().into_owned()]);
+            ways = format!("{},{ways}", crate::models::way(file));
+        } else if model.guesses {
+            ways = format!("draft-mtp,{ways}");
+        }
+        args.extend(["--spec-type".into(), ways]);
+    }
     args.extend(words(&tuning.extra));
     args
 }
@@ -230,13 +331,20 @@ pub fn secret() -> String {
 }
 
 pub async fn keep(log: Arc<Mutex<VecDeque<String>>>, from: impl AsyncRead + Unpin) {
+    keep_and(log, from, |_| {}).await
+}
+
+/// The same, and shows every line to `see`.
+async fn keep_and(log: Arc<Mutex<VecDeque<String>>>, from: impl AsyncRead + Unpin, see: impl Fn(&str)) {
     let mut lines = BufReader::new(from).split(b'\n');
     while let Ok(Some(line)) = lines.next_segment().await {
+        let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+        see(&line);
         let mut log = log.lock().unwrap();
-        if log.len() >= 200 {
+        if log.len() >= 600 {
             log.pop_front();
         }
-        log.push_back(String::from_utf8_lossy(&line).trim_end().to_owned());
+        log.push_back(line);
     }
 }
 
@@ -252,7 +360,7 @@ pub fn job_for(child: &tokio::process::Child) -> Option<win32job::Job> {
 
 impl Engine {
     pub fn new() -> Self {
-        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, version: None, port: 0, key: String::new(), pid: None, how: vec![], run: 0 };
+        let idle = Status { stage: Stage::Idle, model: None, problem: None, info: None, gpu: None, misfit: None, version: None, port: 0, key: String::new(), pid: None, how: vec![], run: 0 };
         Engine {
             status: watch::channel(idle).0,
             halt: Mutex::new(None),
@@ -290,12 +398,17 @@ impl Engine {
     /// Whether starting `model` would cut off a reply another one is writing.
     pub fn taken(&self, model: &Model) -> bool {
         let now = self.status();
-        self.answering.load(SeqCst) > 0 && matches!(now.stage, Stage::Loading | Stage::Ready) && now.model.as_ref() != Some(&model.id)
+        self.busy() && !(matches!(now.stage, Stage::Loading | Stage::Ready) && now.model.as_ref() == Some(&model.id))
+    }
+
+    /// Whether a reply is being written.
+    pub fn busy(&self) -> bool {
+        self.answering.load(SeqCst) > 0
     }
 
     pub fn stop(&self) {
         let halt = self.halt.lock().unwrap().take();
-        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, version: None, pid: None, run: s.run + 1, ..s.clone() });
+        self.status.send_modify(|s| *s = Status { stage: Stage::Idle, model: None, problem: None, info: None, gpu: None, misfit: None, version: None, pid: None, run: s.run + 1, ..s.clone() });
         drop(halt);
     }
 
@@ -311,7 +424,7 @@ impl Engine {
         let (stop, stopped) = oneshot::channel();
         let before = halt.replace(stop);
         let run = now.run + 1;
-        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, version: None, port: 0, key: secret(), pid: None, how, run };
+        let next = Status { stage: Stage::Loading, model: Some(model.id.clone()), problem: None, info: None, gpu: None, misfit: None, version: None, port: 0, key: secret(), pid: None, how, run };
         self.status.send_replace(next.clone());
         drop(before);
         let engine = self.clone();
@@ -337,7 +450,8 @@ impl Engine {
         self.log.lock().unwrap().clear();
 
         let mut command = Command::new(&exe);
-        command.args(&mine.how).args(["--port", &port.to_string()]).env("LLAMA_API_KEY", &mine.key);
+        // At this level it says where the layers went.
+        command.args(["--log-verbosity", "4"]).args(&mine.how).args(["--port", &port.to_string()]).env("LLAMA_API_KEY", &mine.key);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // no console window
@@ -350,8 +464,21 @@ impl Engine {
         if let (Some(job), Some(handle)) = (&self.job, child.raw_handle()) {
             let _ = job.assign_process(handle as isize);
         }
-        let out = tokio::spawn(keep(self.log.clone(), child.stdout.take().unwrap()));
-        let err = tokio::spawn(keep(self.log.clone(), child.stderr.take().unwrap()));
+        let landed = Arc::new(Mutex::new(Landed::new(&mine.how)));
+        let see = |engine: Arc<Self>| {
+            let (landed, run) = (landed.clone(), mine.run);
+            move |line: &str| {
+                // The model itself works all the same, so nothing else would tell.
+                if line.contains("failed to initialize speculative decoding") {
+                    engine.change(run, |s| s.misfit = s.how.iter().skip_while(|a| *a != "--spec-draft-model").nth(1).cloned());
+                }
+                if let Some(gpu) = landed.lock().unwrap().read(line) {
+                    engine.change(run, |s| s.gpu = Some(gpu));
+                }
+            }
+        };
+        let out = tokio::spawn(keep_and(self.log.clone(), child.stdout.take().unwrap(), see(self.clone())));
+        let err = tokio::spawn(keep_and(self.log.clone(), child.stderr.take().unwrap(), see(self.clone())));
 
         let up = async {
             let http = reqwest::Client::new();
@@ -413,22 +540,64 @@ mod tests {
     }
 
     #[test]
+    fn layers_that_spill_over_are_not_counted_as_on_the_card() {
+        let read = |how: &[&str], lines: &[&str]| {
+            let mut landed = Landed::new(&how.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            lines.iter().filter_map(|line| landed.read(line)).collect::<Vec<_>>()
+        };
+        let done = "0.06 I load_tensors: offloaded 42/42 layers to GPU";
+        let first = "I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 2080 Ti): 41 layers,   3680 MiB used,   6442 MiB free";
+        let spills = "I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 2080 Ti): 41 layers (29 overflowing),   8947 MiB used,   1175 MiB free";
+        let of = |on: u32, all: u32, percent: u32| OnCard { percent, layers: Some((on, all)) };
+        assert_eq!(read(&[], &[first, spills, done, "offloaded 5/5 layers to GPU"]), [of(13, 42, 30)]);
+        assert_eq!(read(&[], &[first, done]), [of(42, 42, 100)]);
+        assert_eq!(read(&["--n-cpu-moe", "20"], &[done]), [of(22, 42, 52)]);
+        assert_eq!(read(&[], &["offloaded 0/33 layers to GPU"]), [of(0, 33, 0)]);
+        // With every layer split, it goes by size, and the small model after it does not count.
+        let sizes = ["load_tensors:   CPU_Mapped model buffer size =   300.00 MiB", "load_tensors:        CUDA0 model buffer size =   100.00 MiB"];
+        let small = ["offloaded 5/5 layers to GPU", "load_tensors: CUDA0 model buffer size = 900.00 MiB"];
+        let last = |how: &[&str], lines: &[&str]| read(how, lines).last().copied();
+        assert_eq!(last(&["-cmoe"], &[&[done], &sizes[..], &small[..]].concat()), Some(OnCard { percent: 25, layers: None }));
+        let cache = ["I common_moe_cache_fit: same as: -cmoe --moe-cache-mib 80", done, sizes[0], sizes[1], "I impl:      CUDA0 MoE cache size =    80.00 MiB for 300.00 MiB of host experts"];
+        assert_eq!(last(&["--moe-cache-fit"], &cache), Some(OnCard { percent: 45, layers: None }));
+        assert!(read(&[], &["nothing"]).is_empty());
+    }
+
+    #[test]
     fn known_problems_are_told_in_words() {
         let log = |line: &str| VecDeque::from([line.to_owned()]);
         assert!(explain(&log("ggml_cuda: CUDA out of memory")).contains("not enough memory"));
         assert!(explain(&log("error: unknown model architecture: 'x'")).contains("newer"));
+        assert!(explain(&log("E srv    load_model: failed to load draft model, 'x'")).contains("helper file"));
         assert!(explain(&log("error: something else")).contains("something else"));
     }
 
     #[test]
     fn what_is_not_chosen_is_left_to_the_engine() {
-        let model = Model { id: "m.gguf".into(), name: "m".into(), size: 1, eyes: None, family: String::new() };
+        let model = Model { id: "m.gguf".into(), name: "m".into(), size: 1, eyes: None, family: String::new(), experts: false, guesses: false, guesser: None };
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         let plain = arguments(&model, &settings);
         assert!(!plain.iter().any(|a| a == "--n-gpu-layers" || a == "--mmproj"));
         assert!(plain.windows(2).any(|w| w == ["--ctx-size", "16384"]));
         settings.tuning.insert(model.id.clone(), crate::store::Tuning { gpu_layers: Some(7), context: Some(2048), ..Default::default() });
         let tuned = arguments(&model, &settings);
+        assert!(!plain.iter().any(|a| a == "--spec-type" || a == "--moe-cache-fit"));
+        // The cache is only for models with experts; guessing goes with what there is to guess with.
+        let quick = |model: Model| {
+            let mut settings = settings.clone();
+            settings.tuning.insert(model.id.clone(), crate::store::Tuning { expert_cache: true, guess: true, ..Default::default() });
+            arguments(&model, &settings)
+        };
+        let says = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
+        let few = quick(model.clone());
+        assert!(says(&few, ["--spec-type", "ngram-mod"]) && !few.iter().any(|a| a == "--moe-cache-fit"));
+        let own = quick(Model { experts: true, guesses: true, ..model.clone() });
+        assert!(says(&own, ["--spec-type", "draft-mtp,ngram-mod"]) && own.iter().any(|a| a == "--moe-cache-fit"));
+        let file = quick(Model { guesses: true, guesser: Some("a/dflash-m-Q8_0.gguf".into()), ..model.clone() });
+        settings.tuning.insert(model.id.clone(), crate::store::Tuning { guess: true, helper: "b/tiny.gguf".into(), ..Default::default() });
+        let own_file = arguments(&Model { guesses: true, guesser: Some("a/dflash-m-Q8_0.gguf".into()), ..model.clone() }, &settings);
+        assert!(says(&own_file, ["--spec-type", "draft-simple,ngram-mod"]) && says(&own_file, ["--spec-draft-model", "b/tiny.gguf"]));
+        assert!(says(&file, ["--spec-type", "draft-dflash,ngram-mod"]) && says(&file, ["--spec-draft-model", "a/dflash-m-Q8_0.gguf"]));
         assert!(tuned.windows(2).any(|w| w == ["--n-gpu-layers", "7"]) && tuned.windows(2).any(|w| w == ["--ctx-size", "2048"]));
     }
 

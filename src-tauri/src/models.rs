@@ -4,7 +4,7 @@
 //! engine cannot read them. Add-ons for models (LoRAs) are `.gguf` files too, and are told apart by what the file says of itself.
 
 use serde::Serialize;
-use std::{collections::HashMap, fs, io::{self, BufReader, Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Mutex, time::SystemTime};
+use std::{collections::HashMap, fs, io::{self, BufReader, Read}, path::{Path, PathBuf}, sync::Mutex, time::SystemTime};
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
 pub struct Model {
@@ -16,6 +16,12 @@ pub struct Model {
     pub eyes: Option<PathBuf>,
     /// The family it is of, as its file says. Empty when it does not.
     pub family: String,
+    /// It is made of experts, of which it uses a few at a time.
+    pub experts: bool,
+    /// What can guess ahead for it is part of the model itself.
+    pub guesses: bool,
+    /// A small file that guesses ahead for it.
+    pub guesser: Option<PathBuf>,
 }
 
 /// An add-on that changes how a model writes. It only fits models of its own family and size.
@@ -50,6 +56,8 @@ struct Said {
     family: String,
     adapter: bool,
     base: String,
+    experts: bool,
+    guesses: bool,
 }
 
 fn number<const N: usize>(from: &mut impl Read) -> io::Result<[u8; N]> {
@@ -79,20 +87,29 @@ fn length(kind: u32) -> Option<i64> {
     })
 }
 
-/// Reads the facts at the start of a `.gguf` file, only as far as they are of use.
-fn facts(path: &Path) -> io::Result<Said> {
+/// Reads the facts at the start of a `.gguf` file, only as far as they are of use. What was read before
+/// something went wrong still counts.
+fn facts(path: &Path) -> Said {
+    let mut said = Said::default();
+    let _ = read(path, &mut said);
+    said
+}
+
+fn read(path: &Path, said: &mut Said) -> io::Result<()> {
     let mut file = BufReader::new(fs::File::open(path)?);
     if &number::<4>(&mut file)? != b"GGUF" {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    file.seek(SeekFrom::Current(12))?; // its version, and how many tensors
+    file.seek_relative(4)?; // its version
+    let tensors = u64::from_le_bytes(number(&mut file)?);
     let count = u64::from_le_bytes(number(&mut file)?);
-    let mut said = Said::default();
-    for _ in 0..count.min(4096) {
+    // Its last layers may be there to guess ahead. Not every file that says so still has them.
+    let mut may_guess = false;
+    for _ in 0..count.min(65_536) {
         let name = text(&mut file)?;
-        // The general facts come first. After them there may be megabytes of words.
-        if !said.family.is_empty() && !said.adapter && !name.starts_with("general.") {
-            break;
+        // After the facts there may be megabytes of words.
+        if !said.family.is_empty() && !said.adapter && !may_guess && name.starts_with("tokenizer.") {
+            return Ok(());
         }
         match u32::from_le_bytes(number(&mut file)?) {
             8 => {
@@ -103,6 +120,14 @@ fn facts(path: &Path) -> io::Result<Said> {
                     "adapter.type" => said.adapter = true,
                     "general.base_model.0.name" => said.base = value,
                     _ => {}
+                }
+            }
+            4 => {
+                let value = u32::from_le_bytes(number(&mut file)?);
+                if name.ends_with(".expert_count") {
+                    said.experts = value > 0;
+                } else if name.ends_with(".nextn_predict_layers") {
+                    may_guess = value > 0;
                 }
             }
             9 => {
@@ -123,7 +148,18 @@ fn facts(path: &Path) -> io::Result<Said> {
             kind => file.seek_relative(length(kind).ok_or(io::ErrorKind::InvalidData)?)?,
         }
     }
-    Ok(said)
+    // A later part of a model says no family.
+    if may_guess || said.family.is_empty() {
+        for _ in 0..tensors.min(1 << 20) {
+            if text(&mut file)?.contains(".nextn.") {
+                said.guesses = true;
+                break;
+            }
+            let sides = u32::from_le_bytes(number(&mut file)?).min(8);
+            file.seek_relative(sides as i64 * 8 + 12)?;
+        }
+    }
+    Ok(())
 }
 
 /// The same, read once for each file and kept until it changes.
@@ -136,7 +172,7 @@ fn known(path: &Path) -> Said {
     if let Some((_, said)) = seen.get(path).filter(|(when, _)| *when == changed) {
         return said.clone();
     }
-    let said = facts(path).unwrap_or_default();
+    let said = facts(path);
     seen.insert(path.into(), (changed, said.clone()));
     said
 }
@@ -147,6 +183,44 @@ pub fn part(stem: &str) -> Option<(&str, u32, u32)> {
     let (name, number) = front.rsplit_once('-')?;
     let digits = |s: &str| if s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None };
     Some((name, digits(number)?, digits(total)?))
+}
+
+/// What a helper file guesses for, out of its name: `mtp-Big-7B-Q8_0` → `big-7b`. None for a file that is no such helper.
+pub fn guesses_for(stem: &str) -> Option<String> {
+    let low = stem.to_lowercase();
+    let rest = GUESSERS.iter().find_map(|start| low.strip_prefix(start)?.strip_prefix(['-', '_', '.']))?;
+    let kind = crate::hub::squeezed(rest).0.to_lowercase();
+    Some(if kind.is_empty() { rest } else { rest.strip_suffix(&kind).unwrap_or(rest) }.trim_end_matches(['-', '_', '.']).to_owned())
+}
+
+/// Whether a model called `name` is the one `of` names, whatever comes after it. Both in small letters.
+pub fn is_of(name: &str, of: &str) -> bool {
+    !of.is_empty() && name.strip_prefix(of).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+}
+
+/// How the names of helper files start, the best kind first.
+pub const GUESSERS: [&str; 6] = ["mtp", "dflash2", "dflash", "dspark", "eagle3", "draft"];
+
+/// What the engine calls the way a helper file guesses, told by its name and by what it says it is.
+pub fn way(file: &Path) -> &'static str {
+    let said = known(file);
+    way_of(&file.file_stem().unwrap_or_default().to_string_lossy(), &said)
+}
+
+fn way_of(name: &str, said: &Said) -> &'static str {
+    let told = format!("{name} {}", said.family).to_lowercase();
+    let is = |words: &[&str]| words.iter().any(|w| told.contains(w));
+    if is(&["dflash", "dspark", "lilicorr"]) {
+        // This one runs the whole family.
+        "draft-dflash"
+    } else if is(&["eagle"]) {
+        "draft-eagle3"
+    } else if is(&["mtp", "assistant"]) || said.guesses {
+        "draft-mtp"
+    } else {
+        // A small model like any other.
+        "draft-simple"
+    }
 }
 
 #[derive(Default)]
@@ -203,8 +277,9 @@ fn look(folder: &Path, depth: u8, out: &mut Found) {
     files.sort();
     let is_eyes = |stem: &str| stem.to_lowercase().contains("mmproj");
     let eyes = files.iter().find(|(_, stem, _)| is_eyes(stem)).map(|(path, ..)| path.clone());
+    let guessers: Vec<_> = files.iter().filter_map(|(path, stem, _)| Some((guesses_for(stem)?, path))).collect();
     for (path, stem, size) in &files {
-        if is_eyes(stem) {
+        if is_eyes(stem) || guessers.iter().any(|(_, of)| *of == path) {
             continue;
         }
         let (name, size) = match part(stem) {
@@ -218,7 +293,11 @@ fn look(folder: &Path, depth: u8, out: &mut Found) {
         if said.adapter {
             out.loras.push(Lora { path, name, size, family: said.family, base: said.base });
         } else {
-            out.models.push(Model { id: path, name, size, eyes: eyes.clone(), family: said.family });
+            // Any version of the model it was made for, whatever comes after its name.
+            let low = name.to_lowercase();
+            let guesser = guessers.iter().find(|(of, _)| is_of(&low, of)).map(|(_, path)| (*path).clone());
+            let guesses = said.guesses || files.iter().any(|(path, s, _)| part(s).is_some_and(|(n, number, _)| n == name && number > 1) && known(path).guesses);
+            out.models.push(Model { id: path, name, size, eyes: eyes.clone(), family: said.family, experts: said.experts, guesses, guesser });
         }
     }
 }
@@ -254,6 +333,34 @@ mod tests {
         let found = find(&[folder.clone(), folder]).models;
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.iter().map(|m| (m.name.as_str(), m.size, m.eyes.is_some())).collect::<Vec<_>>(), [("big-Q4", 15, true), ("small", 3, false)]);
+    }
+
+    #[test]
+    fn what_guesses_ahead_is_found() {
+        for (name, of) in [("mtp-gemma-4-E2B-it", Some("gemma-4-e2b-it")), ("mtp-Qwen4-35B-A3B-Q8_0", Some("qwen4-35b-a3b")), ("dflash-Big-7B-UD-Q4_K_M", Some("big-7b")), ("draftsman-7B", None), ("Big-7B-Q4_0", None)] {
+            assert_eq!(guesses_for(name).as_deref(), of, "{name}");
+        }
+        let said = |family: &str, guesses| Said { family: family.into(), guesses, ..Default::default() };
+        for (name, family, guesses, is) in [("my-pick", "gemma4-assistant", false, "draft-mtp"), ("Qwen3-4B-DFlash", "qwen3", false, "draft-dflash"), ("Tiny-1B-Q8_0", "qwen3", false, "draft-simple"), ("x", "qwen4exp", true, "draft-mtp"), ("Qwen3-eagle3", "llama", false, "draft-eagle3")] {
+            assert_eq!(way_of(name, &said(family, guesses)), is, "{name}");
+        }
+        assert_eq!(guesses_for("dflash2-Big-7B-Q8_0").as_deref(), Some("big-7b"));
+        let word = |s: &str| [&(s.len() as u64).to_le_bytes()[..], s.as_bytes()].concat();
+        let number = |name: &str, n: u32| [word(name), 4u32.to_le_bytes().to_vec(), n.to_le_bytes().to_vec()].concat();
+        let tensor = |name: &str| [word(name), 1u32.to_le_bytes().to_vec(), vec![0; 20]].concat();
+        let file = |tensors: &[&str]| {
+            let facts = [[word("general.architecture"), 8u32.to_le_bytes().to_vec(), word("big")].concat(), number("big.expert_count", 8), number("big.nextn_predict_layers", 1), number("tokenizer.x", 1)];
+            [b"GGUF\x03\0\0\0".to_vec(), (tensors.len() as u64).to_le_bytes().to_vec(), 4u64.to_le_bytes().to_vec(), facts.concat(), tensors.iter().map(|t| tensor(t)).collect::<Vec<_>>().concat()].concat()
+        };
+        let dir = std::env::temp_dir().join(format!("kyanite-core-guess-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Big-7B-Q4_0.gguf"), file(&["blk.0.x", "blk.1.nextn.y"])).unwrap();
+        fs::write(dir.join("Other-7B-Q4_0.gguf"), file(&["blk.0.x"])).unwrap();
+        fs::write(dir.join("mtp-Other-7B-Q8_0.gguf"), file(&["blk.0.x"])).unwrap();
+        let found = find(&[dir.to_string_lossy().into_owned()]).models;
+        fs::remove_dir_all(&dir).unwrap();
+        let seen: Vec<_> = found.iter().map(|m| (m.name.as_str(), m.experts, m.guesses, m.guesser.is_some())).collect();
+        assert_eq!(seen, [("Big-7B-Q4_0", true, true, false), ("Other-7B-Q4_0", true, false, true)]);
     }
 
     #[test]

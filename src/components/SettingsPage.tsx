@@ -9,6 +9,8 @@ import type { ListActions } from "./ChatList";
 import { effortName } from "./Effort";
 import { Advanced, Area, Field, Picks, Row, Switch, whole } from "./Fields";
 import { Icon } from "./Icons";
+import { Engines } from "./Engines";
+import { Speed } from "./Speed";
 import { LoadedModel, Loras } from "./LoadedModel";
 import { Logo } from "./Logo";
 import { RawModel } from "./RawModel";
@@ -49,7 +51,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
     name: "Models",
     tabs: [
       { id: "explore", name: "Explore", words: "find search get new download hugging face huggingface gguf models" },
-      { id: "models", name: "My models", words: "folder gguf memory context graphics card gpu vram ram layers loaded unload lora add-on options" },
+      { id: "models", name: "My models", words: "folder gguf memory context graphics card gpu vram ram layers loaded unload lora add-on options speed faster expert cache moe guess ahead speculative" },
       { id: "defaults", name: "Model defaults", words: "chat memory context sleep idle free graphics card" },
       { id: "places", name: "Other places", words: "remote server address key api blade linux computer ollama cloud provider" },
       { id: "api", name: "Local model API", words: "server openai anthropic port key cors network log share programs" },
@@ -58,13 +60,13 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "System",
     tabs: [
-      { id: "about", name: "Engine", words: "llama.cpp version update newest go back downgrade log problem about download nvidia cuda vulkan amd intel" },
+      { id: "about", name: "Engine", words: "add your own strata vllm tabbyapi llama.cpp version update newest go back downgrade log problem about download nvidia cuda vulkan amd intel" },
       { id: "storage", name: "Storage", words: "archive archived chats delete export save files folder data size room undo" },
       { id: "update", name: "Updates", words: "version new newest check update upgrade github release" },
     ],
   },
 ];
-const UNTUNED: Tuning = { context: null, gpu_layers: null, small_memory: false, extra: "", loras: [] };
+const UNTUNED: Tuning = { expert_cache: false, guess: false, helper: "", context: null, gpu_layers: null, small_memory: false, extra: "", loras: [] };
 const fresh = () => `p-${Date.now().toString(36)}`;
 
 /** The list of settings, in the sidebar's place. Its way back and its search stay put while the rest scrolls. */
@@ -126,6 +128,7 @@ export function SettingsPage({
   onSkills,
   onLines,
   onFind,
+  onModels,
   waiting,
 }: {
   settings: Settings | null;
@@ -141,6 +144,8 @@ export function SettingsPage({
   act: ListActions;
   onSkills: () => void;
   onLines: () => void;
+  /** Looks again at which models there are. */
+  onModels: () => Promise<void>;
   /** Opens Explore. */
   onFind: (words?: string) => void;
   /** A reply is being written, which an update waits for. */
@@ -170,7 +175,12 @@ export function SettingsPage({
     look: () => <Look settings={settings!} change={change} />,
     speech: () => <Talking settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
     keys: () => <Keys />,
-    about: () => <About settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
+    about: () => (
+      <>
+        <About settings={settings!} overview={overview} change={change} onProblem={setProblem} />
+        <Engines settings={settings!} overview={overview} change={change} onModels={onModels} />
+      </>
+    ),
   };
   return (
     <div className="settings-body" key={at}>
@@ -336,7 +346,7 @@ function Models({ onFind, settings, overview, models, loras, change, onProblem }
   const tune = (id: string, part: Partial<Tuning>) => change({ tuning: { ...settings.tuning, [id]: { ...(settings.tuning[id] ?? UNTUNED), ...part } } });
   return (
     <>
-      <LoadedModel overview={overview} models={models} onProblem={onProblem} />
+      <LoadedModel overview={overview} models={models} places={settings.places} onProblem={onProblem} />
       <div className="card">
         <Row wide title="Model folders" about="Every .gguf file in them is a model. Safetensors models show up too, but can't be run yet. Removing a folder here deletes nothing.">
           {settings.model_folders.map((folder) => (
@@ -374,6 +384,7 @@ function Models({ onFind, settings, overview, models, loras, change, onProblem }
             <Row title="Smaller chat memory" about="Halves what the memory takes on the graphics card, for a little less exactness.">
               <Switch label="Smaller chat memory" on={t.small_memory} onChange={(small_memory) => tune(m.id, { small_memory })} />
             </Row>
+            <Speed model={m} tuning={t} misfit={overview?.engine.model === m.id ? overview.engine.misfit : null} downloads={overview?.downloads ?? []} onChange={(part) => tune(m.id, part)} onProblem={onProblem} />
             <Loras model={m} loras={loras} chosen={t.loras} onChange={(chosen) => tune(m.id, { loras: chosen })} />
             <details className="tool-more">
               <summary>Advanced</summary>
@@ -409,7 +420,7 @@ function Places({ settings, change }: { settings: Settings; change: Change }) {
   return (
     <>
       <p className="lead">Another computer, or anything that speaks the OpenAI format, like Ollama. What you say to its models is sent there.</p>
-      {settings.places.map((place) => (
+      {settings.places.filter((p) => !p.engine).map((place) => (
         <div key={place.id} className="card">
           <Row title={place.label} about={<code>{place.base_url}</code>}>
             <button className="button" onClick={() => change({ places: settings.places.filter((p) => p.id !== place.id) })}>
@@ -422,7 +433,7 @@ function Places({ settings, change }: { settings: Settings; change: Change }) {
         className="card"
         onSubmit={(e) => {
           e.preventDefault();
-          change({ places: [...settings.places, { id: fresh(), label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: adding.key.trim() }] }).then((ok) => ok && setAdding({ label: "", url: "", key: "" }));
+          change({ places: [...settings.places, { id: fresh(), label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: adding.key.trim(), engine: false, command: "" }] }).then((ok) => ok && setAdding({ label: "", url: "", key: "" }));
         }}
       >
         <Row title="Name">

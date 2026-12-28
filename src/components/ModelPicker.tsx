@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type EngineStatus, HERE, type Model } from "../lib/api";
+import { api, type EngineStatus, HERE, type Model, type OtherStatus, type Place, spilled } from "../lib/api";
 import { size } from "../lib/chats";
 
 export function ModelPicker({
@@ -7,6 +7,8 @@ export function ModelPicker({
   offline,
   picked,
   engine,
+  other,
+  added,
   onPick,
   onRefresh,
   onLook,
@@ -18,6 +20,10 @@ export function ModelPicker({
   offline: string[];
   picked: Model | null;
   engine: EngineStatus | null;
+  /** The engine of your own that is running. */
+  other: OtherStatus | null;
+  /** The engines you added. */
+  added: Place[];
   onPick: (model: Model) => void;
   onRefresh: () => Promise<void>;
   /** Asks the engine how it is doing now, and not at the next turn. */
@@ -51,20 +57,21 @@ export function ModelPicker({
     setLooking(true);
     onRefresh().finally(() => setLooking(false));
   };
-  const mine = engine && picked?.place === HERE && engine.model === picked.id ? engine.stage : "idle";
+  const own = added.find((p) => p.id === picked?.place);
+  const mine = own ? (other?.id === own.id ? other.stage : "idle") : engine && picked?.place === HERE && engine.model === picked.id ? engine.stage : "idle";
   const spinning = sent || mine === "loading";
-  const why = engine?.problem;
+  const why = own ? other?.problem : engine?.problem;
   useEffect(() => {
     if (spinning || !pressed.current) return;
     if (mine === "failed" && pressed.current === picked?.id) onError(why ?? "The model could not be loaded.");
     pressed.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when it stops spinning
   }, [spinning]);
-  const load = async (id: string) => {
+  const load = async ({ id }: Model) => {
     pressed.current = id;
     setSent(true);
     try {
-      await api.load(id);
+      await (own ? api.startEngine(own.id) : api.load(id));
       await onLook();
     } catch (error) {
       pressed.current = null;
@@ -72,8 +79,20 @@ export function ModelPicker({
     }
     setSent(false);
   };
-  const unload = () => api.unload().then(onLook).catch(onError);
+  const unload = () => (own ? api.stopEngine() : api.unload()).then(onLook).catch(onError);
   const word = { idle: "not loaded", loading: "loading", ready: "loaded", failed: "failed" }[mine];
+  const gpu = mine === "ready" && !own ? engine?.gpu : null;
+  // Layers can be put on a card that has no room for them. Part of it is then in ordinary memory all the same.
+  const [full, setFull] = useState(false);
+  const all = gpu?.percent === 100 && picked?.id;
+  useEffect(() => {
+    setFull(false);
+    if (!all) return;
+    let gone = false;
+    api.loaded().then((now) => !gone && setFull(spilled(now, gpu)), () => {});
+    return () => void (gone = true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each model that is loaded
+  }, [all]);
   const places = [...new Map(models.map((m) => [m.place, m.placeLabel]))];
   return (
     <div className="picker" ref={wrap}>
@@ -87,15 +106,15 @@ export function ModelPicker({
           needs a GGUF version
         </span>
       )}
-      {picked?.place === HERE && !picked.raw && (
-        <span className={`pill is-${spinning ? "loading" : mine}`}>
+      {picked && (picked.place === HERE || own) && !picked.raw && (
+        <span title={gpu?.layers ? `${gpu.layers.join("/")} layers` : undefined} className={`pill is-${spinning ? "loading" : full ? "failed" : mine}`}>
           {spinning ? (
             <button className="spinner" onClick={unload} disabled={sent} aria-label="Loading. Press to stop" />
           ) : (
             <>
               <span className="pill-dot" />
-              {word}
-              {mine === "ready" ? <button onClick={unload}>Unload</button> : <button onClick={() => load(picked.id)}>Load</button>}
+              {full ? "VRAM full" : gpu ? `${gpu.percent}% GPU` : word}
+              {mine === "ready" ? <button onClick={unload}>Unload</button> : <button onClick={() => load(picked)}>Load</button>}
             </>
           )}
         </span>

@@ -858,6 +858,11 @@ export default function App() {
   useEffect(() => {
     if (settled) reloadModels();
   }, [settled, reloadModels]);
+  /** An engine you added says which models it has once it runs. */
+  const otherUp = overview?.other.stage === "ready" && overview.other.id;
+  useEffect(() => {
+    if (otherUp) reloadModels();
+  }, [otherUp, reloadModels]);
   const useModel = (file: string) => {
     void reloadModels();
     setPicked(`${HERE}::${file}`);
@@ -1005,7 +1010,7 @@ export default function App() {
                         ☰
                       </button>
                     )}
-                    <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} onAdd={() => toSettings("models")} onFind={() => toExplore()} />
+                    <ModelPicker models={models} offline={offline} picked={model} engine={engine ?? null} other={overview?.other ?? null} added={settings?.places.filter((p) => p.command) ?? []} onPick={(m) => setPicked(keyOf(m))} onRefresh={reloadModels} onLook={() => lookNow.current()} onError={tell} onAdd={() => toSettings("models")} onFind={() => toExplore()} />
                     <i />
                       <Presets presets={settings?.presets ?? []} chat={chat} model={picked} onUse={usePreset} onKeep={(name) => changeSettings({ presets: [...(latestSettings.current?.presets ?? []), presetOf(chat, picked, name)] }).then((why) => why && tell(why))} onSettings={() => toSettings("presets")} />
                       {IS_DESKTOP && !POPPED && (
@@ -1032,7 +1037,7 @@ export default function App() {
                 {page === "settings" && tab === "explore" ? (
                   <Explore key={seek} start={seek} overview={overview} downloads={overview?.downloads ?? []} settings={settings} change={changeSettings} onLook={() => lookNow.current()} onUse={useModel} onError={tell} />
                 ) : page === "settings" && tab !== "explore" ? (
-                  <SettingsPage onFind={toExplore} settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onChange={changeSettings} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
+                  <SettingsPage onFind={toExplore} onModels={reloadModels} settings={settings} models={models} loras={loras} shelves={shelves} servers={servers} overview={overview} tab={tab} onChange={changeSettings} act={listActions} onSkills={reloadSkills} onLines={reloadLines} waiting={writing} />
                 ) : !has ? null : (
                   <>
                     <div
