@@ -25,7 +25,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "App",
     tabs: [
-      { id: "look", name: "Appearance", words: "colour color opal theme logo startup animation motion glass solid size zoom close system tray background running keep quit" },
+      { id: "look", name: "Appearance", words: "colour color opal theme logo startup update animation motion glass solid size zoom close system tray background running keep quit" },
       { id: "keys", name: "Shortcuts", words: "keyboard keys" },
     ],
   },
@@ -537,6 +537,7 @@ function Look({ settings, change }: { settings: Settings; change: Change }) {
   const [backdrop, setBackdrop] = usePref("backdrop");
   const [motion, setMotion] = usePref("motion");
   const [startup, setStartup] = usePref("startup");
+  const [updating, setUpdating] = usePref("updating");
   const [glass, setGlass] = usePref("window");
   const [zoom, setZoom] = usePref("zoom");
   const tune = (part: Parameters<typeof setDrift>[0]) => {
@@ -592,6 +593,9 @@ function Look({ settings, change }: { settings: Settings; change: Change }) {
         </Row>
         <Row title="Startup animation" about={motion === "calm" ? "Needs Movement to be on." : "The logo grows out of nothing when the app opens. A click or a key skips it."}>
           <Switch label="Startup animation" on={startup === "on"} onChange={(on) => setStartup(on ? "on" : "off")} />
+        </Row>
+        <Row title="Update animation" about={motion === "calm" ? "Needs Movement to be on." : "The window turns into code while Kyanite updates. Off, you get a small window with a progress bar."}>
+          <Switch label="Update animation" on={updating === "on"} onChange={(on) => setUpdating(on ? "on" : "off")} />
         </Row>
         <Row title="Glass window" about="Lets your desktop show through.">
           <Switch label="Glass window" on={glass === "glass"} onChange={(on) => setGlass(on ? "glass" : "solid")} />

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type Overview, type Settings } from "../lib/api";
+import { startUpdate } from "../lib/leaving";
 import { Row, Switch } from "./Fields";
 
 type Update = Overview["update"];
@@ -21,7 +22,7 @@ export function UpdateBanner({ update, waiting, onProblem }: { update: Update; w
     <div className="banner is-update" role="status">
       <span>{stage === "fetching" ? `Getting the update…${far(update)}` : stage === "ready" ? (waiting ? "Kyanite updates as soon as this reply is done." : "Updating…") : (problem ?? "A new version of Kyanite is available.")}</span>
       {!going && (
-        <button className="button is-primary" onClick={() => api.startUpdate().catch(onProblem)}>
+        <button className="button is-primary" onClick={() => startUpdate().catch(onProblem)}>
           {problem ? "Try again" : "Update and restart"}
         </button>
       )}
@@ -56,7 +57,7 @@ export function UpdateSettings({ settings, update, waiting, change, onProblem }:
               Stop
             </button>
           ) : found ? (
-            <button className="button is-primary" onClick={() => attempt(api.startUpdate())}>
+            <button className="button is-primary" onClick={() => attempt(startUpdate())}>
               Update and restart
             </button>
           ) : (

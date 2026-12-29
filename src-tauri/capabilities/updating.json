@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "updating",
+  "description": "The window that shows an update. It only listens",
+  "windows": ["updating"],
+  "permissions": ["core:event:default"]
+}

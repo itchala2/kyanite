@@ -6,7 +6,7 @@ import { calm } from "./prefs";
 // Rows of text slide past inside the crystal shapes, light travels from the
 // base of the spray out to the tips, and the whole thing breathes slowly.
 
-const CODE =
+export const CODE =
   "model.load(weights) => { gpu.fit(layers) } token.next() context.keep(chat) " +
   "attention(q, k, v) => { softmax } sample(logits) think() => { answer } ";
 
@@ -25,7 +25,7 @@ const FRAME_MS = 50;
 /** Extra room around the logo, as a share of its size, for the glow. */
 const MARGIN = 0.12;
 
-interface Cell {
+export interface Cell {
   x: number;
   y: number;
   col: number;
@@ -39,13 +39,29 @@ interface Cell {
   seed: number;
 }
 
-function noise(n: number) {
+export function noise(n: number) {
   const s = Math.sin(n * 127.1) * 43758.5453;
   return s - Math.floor(s);
 }
 
 /** How big the logo is drawn in a box, in CSS pixels. */
 export const logoSize = (box: { clientWidth: number; clientHeight: number }) => Math.max(220, Math.min(box.clientWidth, box.clientHeight, 760) * 0.92);
+
+/** How a character is about to be drawn. */
+export interface Look {
+  ch: string;
+  alpha: number;
+  ink: string;
+}
+
+/** Changes how a character is drawn. False leaves it out. */
+export type Change = (cell: Cell, look: Look, t: number) => boolean;
+
+export const WHITE = "#f2f7ff";
+
+let ahead = 0;
+/** Has the letters count from a moment another program counts from too, so that both draw the same ones. */
+export const countFrom = (moment: number) => void (ahead = performance.timeOrigin - moment);
 
 /** How far the startup has come. Distances are from the middle of the logo: 0 there, about 1 at its furthest tip. */
 export interface Growing {
@@ -58,11 +74,29 @@ export interface Growing {
 /** How far behind the growing edge a character stops flickering and settles. */
 const SETTLES = 0.22;
 
+/** The logo growing out of its middle. */
+export const growing = ({ out, ring }: Growing): Change => (cell, look, t) => {
+  // A ragged edge, so it grows like something being typed and not like a circle.
+  const age = out - cell.out - cell.seed * 0.16;
+  if (age < 0) return false;
+  if (age < SETTLES) {
+    look.ch = CODE[Math.floor(noise(cell.seed * 57 + Math.floor(t * 22)) * CODE.length)];
+    if (look.ch === " ") look.ch = "=";
+    look.alpha = 1;
+    if (age < SETTLES * 0.6) look.ink = WHITE;
+  } else if (ring !== null) {
+    const near = 1 - Math.abs(cell.out - ring) / 0.2;
+    if (near > 0) look.alpha = Math.min(1, look.alpha + near * 0.7);
+    if (near > 0.55) look.ink = WHITE;
+  }
+  return true;
+};
+
 export class CodeLogo {
   private ctx: CanvasRenderingContext2D;
   private ink: HTMLCanvasElement;
   private inkCtx: CanvasRenderingContext2D;
-  private cells: Cell[] = [];
+  cells: readonly Cell[] = [];
   private size = 0;
   private frame = 0;
   private last = 0;
@@ -100,7 +134,7 @@ export class CodeLogo {
     const oy = size / 2 - 33 * k;
     const colPx = this.inkCtx.measureText("m").width;
 
-    this.cells = [];
+    const cells: Cell[] = [];
     const cols = Math.floor(size / colPx);
     const rows = Math.floor(size / ROW_PX);
     for (let row = 0; row < rows; row++) {
@@ -109,7 +143,7 @@ export class CodeLogo {
         const y = row * ROW_PX + ROW_PX / 2;
         const hit = hitTest((x + colPx / 2 - ox) / k, (y - oy) / k);
         if (!hit) continue;
-        this.cells.push({
+        cells.push({
           x,
           y,
           col,
@@ -122,6 +156,7 @@ export class CodeLogo {
         });
       }
     }
+    this.cells = cells;
     this.draw(performance.now());
   }
 
@@ -146,8 +181,8 @@ export class CodeLogo {
     cancelAnimationFrame(this.frame);
   }
 
-  draw(now: number, growing?: Growing) {
-    const t = now / 1000;
+  draw(now: number, change?: Change) {
+    const t = (now + ahead) / 1000;
     const { size, inkCtx: ink, ctx } = this;
     if (!size) return;
     this.stale = false;
@@ -159,37 +194,22 @@ export class CodeLogo {
       const pace = 1.2 + noise(cell.row) * 2.2;
       const shift = Math.floor(t * pace + noise(cell.row + 9) * 40);
       const at = cell.col + cell.row * 7 + (cell.row % 2 ? shift : -shift);
-      let ch = CODE[((at % CODE.length) + CODE.length) % CODE.length];
+      const look: Look = { ch: CODE[((at % CODE.length) + CODE.length) % CODE.length], alpha: 1, ink: cell.ink };
 
       // Light runs from the base of the spray out along each blade.
       const wave = 0.5 + 0.5 * Math.sin(cell.reach * 7 - t * 1.7 + cell.blade * 0.9);
-      let alpha = 0.45 + 0.55 * wave * wave;
+      look.alpha = 0.45 + 0.55 * wave * wave;
 
       // Now and then a character drops out to a dim dot, like a loose pixel.
       if (noise(cell.seed * 91 + flickerTick) < 0.05) {
-        ch = ".";
-        alpha *= 0.5;
+        look.ch = ".";
+        look.alpha *= 0.5;
       }
-      let colour = cell.ink;
-      if (growing) {
-        // A ragged edge, so it grows like something being typed and not like a circle.
-        const age = growing.out - cell.out - cell.seed * 0.16;
-        if (age < 0) continue;
-        if (age < SETTLES) {
-          ch = CODE[Math.floor(noise(cell.seed * 57 + Math.floor(t * 22)) * CODE.length)];
-          if (ch === " ") ch = "=";
-          alpha = 1;
-          if (age < SETTLES * 0.6) colour = "#f2f7ff";
-        } else if (growing.ring !== null) {
-          const near = 1 - Math.abs(cell.out - growing.ring) / 0.2;
-          if (near > 0) alpha = Math.min(1, alpha + near * 0.7);
-          if (near > 0.55) colour = "#f2f7ff";
-        }
-      }
-      if (ch === " ") continue;
-      ink.globalAlpha = alpha;
-      ink.fillStyle = tint(colour);
-      ink.fillText(ch, cell.x, cell.y);
+      if (change && !change(cell, look, t)) continue;
+      if (look.ch === " ") continue;
+      ink.globalAlpha = look.alpha;
+      ink.fillStyle = tint(look.ink);
+      ink.fillText(look.ch, cell.x, cell.y);
     }
 
     // Breathe: the whole mark swells and brightens very slightly.

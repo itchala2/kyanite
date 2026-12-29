@@ -21,6 +21,8 @@
 //! - `prism`: tells Kyanite Prism about the chats, while it is open
 //! - `tray`: the system tray icon, for when the window is closed and the app is not
 //! - `update`: looks for a newer Kyanite and puts it in place
+//! - `handover`: gives way to the animation of an update, and opens out of it
+//! - `updating`: that animation, in a program of its own that runs the installer
 //! - `server`: the local endpoint the window talks to
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -29,6 +31,7 @@ use tauri::{window::{Color, Effect, EffectsBuilder}, Manager, PhysicalPosition, 
 mod downloads;
 mod engine;
 mod fetch;
+mod handover;
 mod hub;
 mod originals;
 mod others;
@@ -43,6 +46,7 @@ mod store;
 mod tools;
 mod tray;
 mod update;
+mod updating;
 mod usage;
 mod work;
 
@@ -111,6 +115,15 @@ fn pass(key: tauri::State<Pass>) -> String {
 struct Pass(std::sync::Arc<str>);
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if std::env::args().nth(1).is_some_and(|flag| flag == handover::UPDATING) {
+        return updating::run(context);
+    }
+    let arrival = handover::Arrival::find();
+    let at = arrival.as_ref().map(|a| a.at);
+    if let (Some(arrival), Some(window)) = (&arrival, context.config_mut().app.windows.first_mut()) {
+        window.url = tauri::WebviewUrl::App(format!("index.html?arrived={}", arrival.since).into());
+    }
     let state = server::State::new();
     let on_exit = state.clone();
     tauri::Builder::default()
@@ -119,7 +132,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Pass(state.pass.clone()))
         .manage(tray::Tray::new(state.engine.clone(), state.others.clone()))
-        .invoke_handler(tauri::generate_handler![dress, pass, tray::keep, tray::away, tray::back])
+        .invoke_handler(tauri::generate_handler![dress, pass, tray::keep, tray::away, tray::back, handover::prepare_animation, handover::drop_animation, handover::hand_over, handover::show_empty, handover::arrive, handover::here])
+        .manage(handover::Helper::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(tray::watch(handle.clone()));
@@ -134,6 +148,13 @@ pub fn run() {
                 server::serve(state).await;
             });
             let window = app.get_webview_window("main").expect("the window is in tauri.conf.json");
+            if let (Some(arrival), Some(at)) = (arrival, at) {
+                // Onto the screen it was on, where the rest finds the middle.
+                window.set_position(at)?;
+                app.manage(arrival);
+                handover::Arrival::mind(app.handle().clone());
+            }
+            handover::tidy(app.handle().clone());
             app.manage(settle(&window).unwrap_or(Edge { left: 0, top: 0, wide: 0, high: 0, done: AtomicBool::new(false) }));
             // The page shows its window itself, once it has something to show. Should it never manage to, better a broken window than none.
             let app = app.handle().clone();
@@ -145,7 +166,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Kyanite could not open its window")
         .run(move |app, event| {
             // The app is its main window: chats in windows of their own go with it.
@@ -159,7 +180,7 @@ pub fn run() {
                 on_exit.bench.end();
                 let bye = async { tokio::time::timeout(std::time::Duration::from_secs(1), on_exit.prism.all_ended()).await };
                 let _ = tauri::async_runtime::block_on(bye);
-                on_exit.updates.put_in_place();
+                on_exit.updates.put_in_place(app);
             }
         });
 }

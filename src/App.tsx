@@ -29,6 +29,7 @@ import { FirstSetup } from "./components/FirstSetup";
 import { UpdateBanner } from "./components/Updates";
 import { Tools } from "./components/Tools";
 import { opensGrandly, Startup } from "./components/Startup";
+import { followUpdate, giveWay } from "./lib/leaving";
 import { dress, reveal } from "./lib/window";
 
 const LAST = "kyanite.model";
@@ -497,8 +498,13 @@ export default function App() {
   // An update goes in as the app closes, so this closes it like you would, once nothing is being written.
   const updating = overview?.update.stage === "ready" && !writing;
   useEffect(() => {
-    if (updating && IS_DESKTOP && !POPPED) quit();
+    if (updating && IS_DESKTOP && !POPPED) void giveWay().finally(quit);
   }, [updating]);
+  // The animation is made ready while the update is fetched.
+  const updateStage = overview?.update.stage;
+  useEffect(() => {
+    if (IS_DESKTOP && !POPPED) followUpdate(updateStage);
+  }, [updateStage, overview?.update.problem]);
   const shown = chat?.title;
   useEffect(() => {
     if (POPPED && IS_DESKTOP && shown) getCurrentWindow().setTitle(shown).catch(() => {});

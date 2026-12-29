@@ -19,6 +19,8 @@ export const PREFS = {
   motion: { key: "kyanite.motion", fallback: "full" },
   /** The logo growing out of nothing when the app opens. */
   startup: { key: "kyanite.startup", fallback: "on" },
+  /** Kyanite blowing apart into code and coming back as the new one when it updates. Off, the installer shows a small window. */
+  updating: { key: "kyanite.updating", fallback: "on" },
   /** "glass" lets the desktop show through the window; "solid" does not. */
   window: { key: "kyanite.window", fallback: "glass" },
   /** How big everything is drawn, in percent. */

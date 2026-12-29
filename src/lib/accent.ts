@@ -47,7 +47,7 @@ export interface Drift {
 }
 
 export const DRIFT_SECONDS = { slowest: 90, plain: 26, fastest: 5 };
-const DRIFT_KEY = "kyanite.opal";
+export const DRIFT_KEY = "kyanite.opal";
 const FIXED = ACCENTS.filter((accent) => !accent.cycle);
 
 export function drift(): Drift {
@@ -128,7 +128,7 @@ const BASE: Record<string, string> = {
   "--well": "#040919",
 };
 
-const KEY = "kyanite.accent";
+export const KEY = "kyanite.accent";
 const CHANGED = "kyanite-accent";
 /** Sent each time a drifting colour has moved on, for the few things drawn by React and not by styles. */
 const DRIFTED = "kyanite-accent-drift";

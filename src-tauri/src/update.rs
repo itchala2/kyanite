@@ -4,10 +4,10 @@
 //! Nothing is fetched or put in place by itself: looking only asks which version is the newest.
 //! The update itself goes in as the app closes, so chats are saved the way they always are.
 
-use crate::store;
+use crate::{handover::Helper, store};
 use serde::Serialize;
 use std::{sync::{Arc, Mutex, OnceLock}, time::Duration};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::oneshot;
 
@@ -165,8 +165,9 @@ impl Updates {
         }
     }
 
-    /// The very last thing the app does. The installer opens the new one when it is done.
-    pub fn put_in_place(&self) {
+    /// The very last thing the app does. The animation takes it from here if it is on the screen
+    /// already. Otherwise the installer shows how far it is, and opens the new one when it is done.
+    pub fn put_in_place(&self, app: &AppHandle) {
         let (update, file) = {
             let mut now = self.now.lock().unwrap();
             match (now.found.take(), now.file.take()) {
@@ -174,6 +175,10 @@ impl Updates {
                 _ => return,
             }
         };
+        let helper = app.state::<Helper>();
+        if helper.is_covering() && helper.take(app, &file, &update.version) {
+            return;
+        }
         // This only comes back when it did not work. Better the old one than nothing.
         let why = update.install(file);
         eprintln!("Kyanite: the update did not start: {why:?}");

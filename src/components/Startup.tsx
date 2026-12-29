@@ -1,11 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CodeLogo, logoSize } from "../lib/codeLogo";
+import { CodeLogo, countFrom, growing, logoSize } from "../lib/codeLogo";
 import { calm, pref } from "../lib/prefs";
-import { dress, reveal } from "../lib/window";
+import { ARRIVED, arrive, dress, here, reveal, showEmpty } from "../lib/window";
 
 // How the app opens: a cursor on the bare desktop, the logo growing out of it in code,
 // a pulse of light for as long as the app needs, then the background and the app from the
 // middle out, while the logo moves to its usual place behind the chat.
+//
+// After an update with its animation, the logo is on the screen already, drawn by the program
+// that updated Kyanite. Then it is drawn here in the very same way, takes over from that one,
+// and opens at once.
 
 const CURSOR_MS = 240;
 const GROW_MS = 950;
@@ -19,6 +23,10 @@ const PULSE_MS = 380;
 /** Everything about opening, in styles.css too. */
 const OPEN_MS = 1150;
 const COVERED_MS = 560;
+/** How long the logo takes to come in over the one that is there. */
+const BLEND_MS = 110;
+/** How long the animation of an update waits for the app. */
+const LATE_MS = 15_000;
 /** When to say what is being waited for. */
 const SLOW_MS = 10_000;
 
@@ -26,7 +34,9 @@ const SLOW_MS = 10_000;
 const OPENED = "kyanite.opened";
 
 /** Whether the app opens with it. */
-export const opensGrandly = () => pref("startup") === "on" && !calm() && !sessionStorage.getItem(OPENED);
+export const opensGrandly = () => !sessionStorage.getItem(OPENED) && (!!ARRIVED || (pref("startup") === "on" && !calm()));
+
+const frame = () => new Promise((done) => requestAnimationFrame(done));
 
 export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waitingFor: string; onDone: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -50,7 +60,7 @@ export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waiting
     const fit = () => logo.layout(logoSize(main));
     const ctx = el.getContext("2d")!;
     const timers: number[] = [];
-    let frame = 0;
+    let next = 0;
     let began = 0;
     let last = 0;
     let opening = false;
@@ -86,7 +96,7 @@ export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waiting
     };
 
     const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
+      next = requestAnimationFrame(tick);
       if (now - last < 30) return;
       last = now;
       began ||= now;
@@ -99,21 +109,46 @@ export function Startup({ ready, waitingFor, onDone }: { ready: boolean; waiting
         ctx.fillRect(box / 2 - 4, box / 2 - 8, 8, 16);
       } else {
         const p = Math.min(1, (t - CURSOR_MS) / GROW_MS);
-        logo.draw(now, { out: GROWN * (1 - (1 - p) ** 1.7), ring: lit < 0 ? null : (lit % RING_MS) / RING_OUT_MS });
+        logo.draw(now, growing({ out: GROWN * (1 - (1 - p) ** 1.7), ring: lit < 0 ? null : (lit % RING_MS) / RING_OUT_MS }));
       }
       if (lit > PULSE_MS && isReady.current) open(false);
       if (t > SLOW_MS && !opening) setSlow(true);
     };
     let gone = false;
-    reveal().then(() => {
-      if (!gone) frame = requestAnimationFrame(tick);
-    });
-    const skip = () => open(true);
+    const whole = (now: number) => {
+      next = requestAnimationFrame(whole);
+      if (now - last < 30) return;
+      last = now;
+      logo.draw(now);
+    };
+    const takeOver = async (since: number) => {
+      countFrom(since);
+      el.style.opacity = "0";
+      el.style.filter = "none";
+      await showEmpty();
+      if (gone) return;
+      next = requestAnimationFrame(whole);
+      const began = performance.now();
+      while (!gone && !isReady.current && performance.now() - began < LATE_MS) await frame();
+      for (let n = 0; n < 3; n++) await frame();
+      if (gone) return;
+      await arrive(logoSize(main));
+      await el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: BLEND_MS, fill: "forwards", easing: "ease-in-out" }).finished;
+      await frame();
+      await here();
+      if (!gone) open(false);
+    };
+    if (ARRIVED) void takeOver(ARRIVED);
+    else
+      void reveal().then(() => {
+        if (!gone) next = requestAnimationFrame(tick);
+      });
+    const skip = () => ARRIVED || open(true);
     window.addEventListener("keydown", skip);
     window.addEventListener("pointerdown", skip);
     return () => {
       gone = true;
-      cancelAnimationFrame(frame);
+      cancelAnimationFrame(next);
       timers.forEach(clearTimeout);
       window.removeEventListener("resize", fit);
       window.removeEventListener("keydown", skip);

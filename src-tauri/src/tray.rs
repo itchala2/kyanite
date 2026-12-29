@@ -50,6 +50,7 @@ pub fn back(app: AppHandle) {
     app.state::<Tray>().away.store(false, SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = app.emit_to("main", "back", ());
+        crate::handover::cloak(&window, false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

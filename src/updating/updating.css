@@ -1,0 +1,193 @@
+/* What is on the screen while Kyanite updates. The window is see-through and as big as the screen. */
+:root {
+  --kyanite: #6ea8ff;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --ink: #e6efff;
+  --ink-2: #a9bddd;
+  --halo: 0 0 6px #020612, 0 0 14px #020612cc;
+  color-scheme: dark;
+  background: transparent;
+}
+
+/* Over a bright desktop. */
+:root.is-light {
+  --ink: #0c1c3d;
+  --ink-2: #38507d;
+  --halo: 0 0 8px #eef4fbcc;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#crumbs,
+#letters,
+#crystal,
+#shade {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+#crumbs,
+#letters {
+  width: 100%;
+  height: 100%;
+}
+
+#crystal {
+  visibility: hidden;
+}
+
+/* The shadow the window had. */
+#shade {
+  z-index: -1;
+  border-radius: 8px;
+  box-shadow: 0 16px 34px rgb(0 0 0 / 0.3), 0 1px 10px rgb(0 0 0 / 0.16);
+  visibility: hidden;
+}
+
+/* Plain small code, like the crystal above it. */
+#card {
+  position: absolute;
+  width: 420px;
+  max-width: 94%;
+  transform: translateX(-50%);
+  text-align: center;
+  font: 12px/1.5 var(--mono);
+  color: var(--ink-2);
+  text-shadow: var(--halo);
+  visibility: hidden;
+}
+
+#card h1 {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+#card h1::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  margin-left: 5px;
+  vertical-align: -2px;
+  background: currentColor;
+  animation: blink 1.1s steps(1) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+#card p {
+  margin: 1px 0 0;
+  min-height: 17px;
+}
+
+#line {
+  display: block;
+  width: 300px;
+  height: 20px;
+  margin: 7px auto 5px;
+}
+
+#acts {
+  display: flex;
+  gap: 18px;
+  justify-content: center;
+}
+
+#acts button {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink-2);
+  text-shadow: var(--halo);
+  cursor: pointer;
+}
+
+#acts button::before,
+#acts button::after {
+  display: inline-block;
+  opacity: 0.55;
+  transition: transform 0.16s, opacity 0.16s;
+}
+
+#acts button::before {
+  content: "[";
+  margin-right: 5px;
+}
+
+#acts button::after {
+  content: "]";
+  margin-left: 5px;
+}
+
+#acts button:hover,
+#acts .is-main {
+  color: var(--ink);
+}
+
+#acts .is-main {
+  font-weight: 600;
+}
+
+#acts button:hover::before {
+  transform: translateX(-3px);
+  opacity: 1;
+}
+
+#acts button:hover::after {
+  transform: translateX(3px);
+  opacity: 1;
+}
+
+#acts button:focus-visible {
+  outline: 1px solid var(--kyanite);
+  outline-offset: 2px;
+}
+
+/* Details: a note in the margin, beside the crystal. */
+#log {
+  position: absolute;
+  margin: 0;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--kyanite) 45%, transparent);
+  font: 10.5px/1.75 var(--mono);
+  color: var(--ink-2);
+  text-shadow: var(--halo);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transform: translateY(-50%);
+}
+
+/* Tells updating.rs that the picture of the old window is on the screen. */
+#mark {
+  display: none;
+  position: absolute;
+  z-index: 9;
+  background: #ff00ff;
+  pointer-events: none;
+}
