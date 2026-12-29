@@ -1,9 +1,10 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { UpdateSettings } from "./Updates";
 import { EngineSetup, EngineVersion } from "./EngineSetup";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
 import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning, usable } from "../lib/api";
 import { usePref } from "../lib/prefs";
+import { THINKING } from "../lib/shapes";
 import { MODES } from "../lib/work";
 import type { ListActions } from "./ChatList";
 import { effortName } from "./Effort";
@@ -17,6 +18,7 @@ import { RawModel } from "./RawModel";
 import { ShareSettings } from "./ShareSettings";
 import { SkillSettings } from "./SkillSettings";
 import { StorageSettings } from "./StorageSettings";
+import { ThinkingIcon } from "./ThinkingIcon";
 import { ToolSettings } from "./ToolSettings";
 
 export type Tab = "look" | "keys" | "chats" | "presets" | "prompts" | "speech" | "tools" | "skills" | "work" | "prism" | "explore" | "models" | "defaults" | "places" | "api" | "about" | "storage" | "update";
@@ -25,7 +27,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
   {
     name: "App",
     tabs: [
-      { id: "look", name: "Appearance", words: "colour color opal theme logo startup update animation motion glass solid size zoom close system tray background running keep quit" },
+      { id: "look", name: "Appearance", words: "colour color opal theme logo thinking icon shape startup update animation motion glass solid size zoom close system tray background running keep quit" },
       { id: "keys", name: "Shortcuts", words: "keyboard keys" },
     ],
   },
@@ -531,6 +533,27 @@ function Prompts({ settings, change }: { settings: Settings; change: Change }) {
   );
 }
 
+/** The shapes to choose from. They only move while they can be seen. */
+function Shapes({ picked, onPick }: { picked: string; onPick: (id: string) => void }) {
+  const [seen, setSeen] = useState(false);
+  const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const watch = new IntersectionObserver(([at]) => setSeen(at.isIntersecting));
+    watch.observe(grid.current!);
+    return () => watch.disconnect();
+  }, []);
+  return (
+    <div className="gems shapes" ref={grid}>
+      {THINKING.map(([id, name]) => (
+        <button key={id} className={id === picked ? "is-on" : ""} aria-pressed={id === picked} onClick={() => onPick(id)}>
+          <span>{seen && <ThinkingIcon shape={id} size={56} first />}</span>
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Look({ settings, change }: { settings: Settings; change: Change }) {
   const [accent, setAccent] = useAccent();
   const [how, setHow] = useState(drift);
@@ -538,6 +561,9 @@ function Look({ settings, change }: { settings: Settings; change: Change }) {
   const [motion, setMotion] = usePref("motion");
   const [startup, setStartup] = usePref("startup");
   const [updating, setUpdating] = usePref("updating");
+  const [thinks, setThinks] = usePref("thinking");
+  const [shape, setShape] = usePref("thinkingShape");
+  const [iconSize, setIconSize] = usePref("thinkingSize");
   const [glass, setGlass] = usePref("window");
   const [zoom, setZoom] = usePref("zoom");
   const tune = (part: Parameters<typeof setDrift>[0]) => {
@@ -591,6 +617,22 @@ function Look({ settings, change }: { settings: Settings; change: Change }) {
         <Row title="Movement" about="Off, the logo holds still and nothing pulses.">
           <Switch label="Movement" on={motion !== "calm"} onChange={(on) => setMotion(on ? "full" : "calm")} />
         </Row>
+        <Row title="Thinking icon" about="A moving shape next to the word Thinking.">
+          <Switch label="Thinking icon" on={thinks === "on"} onChange={(on) => setThinks(on ? "on" : "off")} />
+        </Row>
+        {thinks === "on" && (
+          <details className="tool-more">
+            <summary>Advanced icon settings</summary>
+            <Row title="Size">
+              <select value={iconSize} onChange={(e) => setIconSize(e.target.value)} aria-label="Size of the thinking icon">
+                <option value="16">Small</option>
+                <option value="20">Medium</option>
+                <option value="26">Large</option>
+              </select>
+            </Row>
+            <Shapes picked={shape} onPick={setShape} />
+          </details>
+        )}
         <Row title="Startup animation" about={motion === "calm" ? "Needs Movement to be on." : "The logo grows out of nothing when the app opens. A click or a key skips it."}>
           <Switch label="Startup animation" on={startup === "on"} onChange={(on) => setStartup(on ? "on" : "off")} />
         </Row>

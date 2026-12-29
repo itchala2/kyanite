@@ -1,6 +1,43 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type EngineStatus, HERE, type Model, type OtherStatus, type Place, spilled } from "../lib/api";
 import { size } from "../lib/chats";
+import { type End, LoadingPill } from "../lib/loadingPill";
+import { calm } from "../lib/prefs";
+import { LOADED } from "./LogoBackdrop";
+
+/** How the model is. While one loads its outline is the ring, which is also what stops it. */
+function Pill({ look, title, loading, end, words, onStop, stopping, children }: { look: string; title?: string; loading: boolean; end: End; words: string; onStop: () => void; stopping: boolean; children: ReactNode }) {
+  const pill = useRef<HTMLSpanElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const stop = useRef<HTMLButtonElement>(null);
+  const ring = useRef<LoadingPill>(null);
+  const before = useRef<boolean | null>(null);
+  useLayoutEffect(() => {
+    const made = (ring.current = new LoadingPill(pill.current!, canvas.current!, stop.current!));
+    made.onFlash = () => window.dispatchEvent(new Event(LOADED));
+    return () => {
+      made.leave();
+      before.current = null;
+    };
+  }, []);
+  // Before the page is painted, so the words are never seen to change or jump.
+  useLayoutEffect(() => {
+    if (loading && !before.current) ring.current!.load(calm(), before.current === null);
+    if (!loading && before.current) ring.current!.finish(end);
+    before.current = loading;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `end` is only asked for when loading is over
+  }, [loading]);
+  useLayoutEffect(() => ring.current!.changed(), [words]);
+  return (
+    <span ref={pill} title={title} className="pill" data-look={look}>
+      {children}
+      <canvas ref={canvas} aria-hidden="true" />
+      <button ref={stop} className="pill-stop" onClick={onStop} disabled={stopping || !loading} aria-label="Loading. Press to stop">
+        <span>✕</span>
+      </button>
+    </span>
+  );
+}
 
 export function ModelPicker({
   models,
@@ -93,6 +130,12 @@ export function ModelPicker({
     return () => void (gone = true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each model that is loaded
   }, [all]);
+  // While it loads, the words that turned to dust stay as they were.
+  const said = { look: full ? "failed" : mine, words: full ? "VRAM full" : gpu ? `${gpu.percent}% GPU` : word };
+  const kept = useRef(said);
+  if (!spinning) kept.current = said;
+  else if (mine === "ready") kept.current = { look: "idle", words: "not loaded" };
+  const { look, words } = kept.current;
   const places = [...new Map(models.map((m) => [m.place, m.placeLabel]))];
   return (
     <div className="picker" ref={wrap}>
@@ -107,17 +150,17 @@ export function ModelPicker({
         </span>
       )}
       {picked && (picked.place === HERE || own) && !picked.raw && (
-        <span title={gpu?.layers ? `${gpu.layers.join("/")} layers` : undefined} className={`pill is-${spinning ? "loading" : full ? "failed" : mine}`}>
-          {spinning ? (
-            <button className="spinner" onClick={unload} disabled={sent} aria-label="Loading. Press to stop" />
+        <Pill key={picked.id} look={look} title={gpu?.layers ? `${gpu.layers.join("/")} layers` : undefined} loading={spinning} end={mine === "ready" ? "loaded" : mine === "failed" ? "failed" : "stopped"} words={words} onStop={unload} stopping={sent}>
+          <span className="pill-dot" />
+          <span>{words}</span>
+          {mine === "ready" && !spinning ? (
+            <button onClick={unload}>Unload</button>
           ) : (
-            <>
-              <span className="pill-dot" />
-              {full ? "VRAM full" : gpu ? `${gpu.percent}% GPU` : word}
-              {mine === "ready" ? <button onClick={unload}>Unload</button> : <button onClick={() => load(picked)}>Load</button>}
-            </>
+            <button onClick={() => load(picked)} disabled={spinning}>
+              Load
+            </button>
           )}
-        </span>
+        </Pill>
       )}
       {open && (
         <div className="picker-menu">

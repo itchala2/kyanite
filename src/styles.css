@@ -277,6 +277,22 @@ button {
   opacity: var(--behind);
 }
 
+/* A model was loaded: it comes forward while the wave of light goes through it. */
+.logo-backdrop.is-lit {
+  --lit: calc(var(--behind) + 0.22);
+  animation: lit 1.35s ease-in-out;
+}
+
+.is-behind .logo-backdrop.is-lit {
+  --lit: 0.3;
+}
+
+@keyframes lit {
+  50% {
+    opacity: var(--lit);
+  }
+}
+
 .main > .is-behind .logo-backdrop {
   opacity: 0.1;
 }
@@ -548,6 +564,7 @@ textarea:focus {
 }
 
 .pill {
+  position: relative;
   flex: none;
 }
 
@@ -559,12 +576,8 @@ textarea:focus {
   color: var(--kyanite-pale);
 }
 
-.pill.is-ready .pill-dot {
+.pill[data-look="ready"] .pill-dot {
   background: var(--ok);
-}
-
-.pill.is-loading {
-  padding: 5px;
 }
 
 .spinner {
@@ -583,7 +596,53 @@ textarea:focus {
   }
 }
 
-.pill.is-failed .pill-dot {
+/* The dot, just after the light left it there. */
+.pill.is-fresh .pill-dot {
+  animation: pulse 0.9s ease-out;
+}
+
+/* While a model loads, loadingPill.ts draws the outline, the ring and the dust. */
+.pill canvas {
+  position: absolute;
+  pointer-events: none;
+}
+
+.pill.is-moving {
+  border-color: transparent;
+}
+
+.pill.is-moving > :not(canvas, .pill-stop) {
+  opacity: var(--words, 1);
+  pointer-events: none;
+}
+
+.pill-stop {
+  position: absolute;
+  top: 50%;
+  display: none;
+  place-items: center;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.pill.is-ring .pill-stop {
+  display: grid;
+  color: var(--text);
+}
+
+.pill-stop span {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.pill-stop:hover span,
+.pill-stop:focus-visible span {
+  opacity: 1;
+}
+
+.pill[data-look="failed"] .pill-dot {
   background: var(--bad);
 }
 
@@ -767,7 +826,7 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.thinking.is-live > button,
+.thinking.is-live:not(.has-icon) > button,
 .waiting {
   animation: breathe 1.8s ease-in-out infinite;
 }
@@ -1156,6 +1215,27 @@ h3 {
   border-color: var(--kyanite);
   color: var(--text);
   background: color-mix(in srgb, var(--kyanite) 12%, transparent);
+}
+
+.thinking-icon {
+  flex: none;
+}
+
+.gems.shapes {
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  padding-top: 4px;
+}
+
+/* The next setting begins under a line, like all of them. */
+.tool-more + .set-row {
+  border-top: 1px solid var(--line);
+}
+
+.shapes button > span {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
 }
 
 .gems {
@@ -2993,18 +3073,6 @@ kbd {
   justify-self: start;
 }
 
-.setup progress:indeterminate,
-.first progress:indeterminate {
-  background: var(--kyanite);
-  animation: placing 1.1s ease-in-out infinite alternate;
-}
-
-@keyframes placing {
-  from {
-    opacity: 0.25;
-  }
-}
-
 .card .setup-row {
   justify-content: flex-start;
 }
@@ -3028,32 +3096,10 @@ kbd {
   color: var(--text);
 }
 
-.setup progress,
-.first progress,
-.explore progress,
-.foot-fetching progress {
+/* How far something is, in lines of code. */
+.code-bar canvas {
+  display: block;
   width: 100%;
-  height: 8px;
-  appearance: none;
-  border: 0;
-  border-radius: 4px;
-  overflow: hidden;
-  accent-color: var(--kyanite);
-}
-
-.setup progress::-webkit-progress-bar,
-.first progress::-webkit-progress-bar,
-.explore progress::-webkit-progress-bar,
-.foot-fetching progress::-webkit-progress-bar {
-  background: color-mix(in srgb, var(--text) 12%, transparent);
-}
-
-.setup progress::-webkit-progress-value,
-.first progress::-webkit-progress-value,
-.explore progress::-webkit-progress-value,
-.foot-fetching progress::-webkit-progress-value {
-  background: var(--kyanite);
-  transition: width 0.4s linear;
 }
 
 /* What is asked about is seen whole, so nothing in it can be missed. */
@@ -3474,7 +3520,7 @@ kbd {
   font-size: 12.5px;
 }
 
-.progress progress {
+.progress .code-bar {
   grid-column: 1 / -1;
 }
 
@@ -3556,10 +3602,6 @@ kbd {
   display: grid;
   gap: 5px;
   width: 100%;
-}
-
-.foot-fetching progress {
-  height: 4px;
 }
 
 /* A window too narrow for both shows the list, and then the model in its place. */

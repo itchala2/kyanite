@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type EngineKinds, type NewEngine, type Overview } from "../lib/api";
 import { size } from "../lib/chats";
+import { CodeBar } from "./CodeBar";
 import { Row } from "./Fields";
 
 export const ENGINES: Record<string, { name: string; about: string }> = {
@@ -15,7 +16,7 @@ export function EngineProgress({ setup: now }: { setup: Setup }) {
   return (
     <div className="setup">
       <strong>{now.unpacking ? "Putting it in place…" : `Getting llama.cpp ${now.build}…`}</strong>
-      <progress max={now.total || 1} value={now.unpacking || !now.total ? undefined : now.done} aria-label="How far the download is" />
+      <CodeBar max={now.total || 1} value={now.unpacking || !now.total ? undefined : now.done} label="How far the download is" />
       <div className="setup-row">
         <span className="muted">
           {size(now.done)} of {size(now.total)}

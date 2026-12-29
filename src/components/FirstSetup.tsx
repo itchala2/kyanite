@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CodeBar } from "./CodeBar";
 import { api, type EngineKinds, type Model, type Overview, type Settings, usable } from "../lib/api";
 import { size } from "../lib/chats";
 import { ENGINES } from "./EngineSetup";
@@ -95,7 +96,7 @@ export function FirstSetup({ overview, settings, models, change, onSkip, onFind,
           </>
         ) : kind ? (
           <>
-            <progress max={total} value={unpacking ? undefined : done} aria-label="How far the download is" />
+            <CodeBar max={total} value={unpacking ? undefined : done} label="How far the download is" />
             <div className="first-row">
               <span>{unpacking ? "Putting the engine in place…" : `Getting the engine that runs your models: ${size(done)} of ${size(total)}`}</span>
               {!unpacking && <button onClick={stop}>Stop</button>}
@@ -109,7 +110,7 @@ export function FirstSetup({ overview, settings, models, change, onSkip, onFind,
             </button>
           </div>
         ) : (
-          <progress aria-label="Getting ready" />
+          <CodeBar label="Getting ready" />
         )}
       </div>
       <div className="first-part">

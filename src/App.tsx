@@ -3,6 +3,7 @@ import { EngineBanner, EngineSetup } from "./components/EngineSetup";
 import { ChatList, type ListActions } from "./components/ChatList";
 import { ChatPanel } from "./components/ChatPanel";
 import { Composer, drafts } from "./components/Composer";
+import { CodeBar } from "./components/CodeBar";
 import { Context } from "./components/Context";
 import { Effort } from "./components/Effort";
 import { Logo } from "./components/Logo";
@@ -985,7 +986,7 @@ export default function App() {
                     <span>
                       <i>↓</i> {coming.stage === "checking" ? "Checking a model" : `Getting a model · ${Math.floor((coming.done / coming.total) * 100)}%`}
                     </span>
-                    <progress max={coming.total} value={coming.done} aria-label="How far the download is" />
+                    <CodeBar max={coming.total} value={coming.done} rows={2} label="How far the download is" />
                   </button>
                 )}
                 <button className="foot-button" onClick={() => toSettings()}>

@@ -92,6 +92,16 @@ export const growing = ({ out, ring }: Growing): Change => (cell, look, t) => {
   return true;
 };
 
+/** How long a wave of light takes from the middle to the tips. */
+const WAVE_MS = 1350;
+/** A wave of light on its way out, `far` from 0 to 1. */
+const waving = (far: number): Change => (cell, look) => {
+  const near = 1 - Math.abs(cell.out - far * 2 + cell.seed * 0.1) / 0.2;
+  if (near > 0) look.alpha = Math.min(1, look.alpha + near * 0.6);
+  if (near > 0.6) look.ink = WHITE;
+  return true;
+};
+
 export class CodeLogo {
   private ctx: CanvasRenderingContext2D;
   private ink: HTMLCanvasElement;
@@ -102,6 +112,7 @@ export class CodeLogo {
   private last = 0;
   /** Something changed that a held-still logo has to be drawn again for. */
   private stale = true;
+  private waved = -WAVE_MS;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
@@ -165,14 +176,20 @@ export class CodeLogo {
     this.stale = true;
   }
 
+  /** Sends one wave of light through it. */
+  wave() {
+    if (!calm()) this.waved = performance.now();
+  }
+
   start() {
     const tick = (now: number) => {
       this.frame = requestAnimationFrame(tick);
-      if (document.hidden || document.documentElement.classList.contains("away") || now - this.last < FRAME_MS) return;
+      if (document.hidden || document.documentElement.classList.contains("away") || now - this.last < (now - this.waved < WAVE_MS ? 25 : FRAME_MS)) return;
       // Held still, it is only drawn again when something about it changed.
       if (calm() && !this.stale) return;
       this.last = now;
-      this.draw(now);
+      const far = (now - this.waved) / WAVE_MS;
+      this.draw(now, far < 1 ? waving(far) : undefined);
     };
     this.frame = requestAnimationFrame(tick);
   }

@@ -6,6 +6,8 @@ import { changesFiles, slug } from "../lib/work";
 import { Changes } from "./Diff";
 import { Files } from "./Composer";
 import { Picture } from "./Picture";
+import { ThinkingIcon } from "./ThinkingIcon";
+import { usePref } from "../lib/prefs";
 import { seen } from "../lib/seen";
 
 export function Copy({ text }: { text: string }) {
@@ -203,11 +205,15 @@ export const Reply = memo(function Reply({
   act: Actions;
 }) {
   const [opened, setOpened] = useState<boolean | null>(null);
+  const [thinks] = usePref("thinking");
+  const [shape] = usePref("thinkingShape");
+  const [iconSize] = usePref("thinkingSize");
   if (message.role === "user") return <Yours message={message} n={n} last={last} free={free} act={act} />;
   const { text, thinking, stats, problem, note, stopped, model, takes, at = 0, steps = [] } = message;
   const changed = steps.flatMap((s) => s.calls).filter((c) => c.files);
   const using = steps.at(-1)?.calls.some((c) => ["waiting", "asking", "running"].includes(c.state));
   const pondering = writing && !!thinking && !text;
+  const icon = pondering && thinks === "on";
   // Thinking is open while it is all there is to see, and folds away as the answer starts, unless you chose otherwise.
   const show = opened ?? pondering;
   return (
@@ -238,9 +244,9 @@ export const Reply = memo(function Reply({
         </div>
       ))}
       {thinking && (
-        <div className={`thinking${pondering ? " is-live" : ""}`}>
+        <div className={`thinking${pondering ? " is-live" : ""}${icon ? " has-icon" : ""}`}>
           <button onClick={() => setOpened(!show)} aria-expanded={show}>
-            <i className={show ? "is-open" : ""} />
+            {icon ? <ThinkingIcon shape={shape} size={Number(iconSize)} /> : <i className={show ? "is-open" : ""} />}
             {pondering ? "Thinking" : "Thought about it"}
           </button>
           {show && <p>{thinking}</p>}

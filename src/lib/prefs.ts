@@ -17,6 +17,10 @@ export const PREFS = {
   backdrop: { key: "kyanite.backdrop", fallback: "on" },
   /** "calm" stops the moving backdrop and the pulses. */
   motion: { key: "kyanite.motion", fallback: "full" },
+  /** The moving shape beside "Thinking", which one it is ("flow" is all of them) and how big. */
+  thinking: { key: "kyanite.thinking", fallback: "on" },
+  thinkingShape: { key: "kyanite.thinking.shape", fallback: "flow" },
+  thinkingSize: { key: "kyanite.thinking.size", fallback: "20" },
   /** The logo growing out of nothing when the app opens. */
   startup: { key: "kyanite.startup", fallback: "on" },
   /** Kyanite blowing apart into code and coming back as the new one when it updates. Off, the installer shows a small window. */

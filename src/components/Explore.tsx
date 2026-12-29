@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CodeBar } from "./CodeBar";
 import { api, type Download, type Found, type Overview, type Page, type Room, type Settings, type Version } from "../lib/api";
 import { size } from "../lib/chats";
 import { active, best, count, facts, type Fit, FITS, fitOf, guess, inMemory, left, linked, nice, PICKS, weights, whole } from "../lib/hub";
@@ -200,7 +201,7 @@ function Progress({ of: d, onLook, onUse, onError }: { of: Download; onLook: () 
   }[d.stage];
   return (
     <div className="progress">
-      {d.stage !== "done" && <progress max={d.total} value={d.done} aria-label={`How far ${d.name} is`} />}
+      {d.stage !== "done" && <CodeBar max={d.total} value={d.done} still={!active(d)} label={`How far ${d.name} is`} />}
       <p className={d.stage === "failed" ? "is-bad" : ""} role={d.stage === "failed" ? "alert" : undefined}>
         {how}
       </p>
