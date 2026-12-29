@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { applyAccent, tint } from "../lib/accent";
 import { type Cell, type Change, CODE, CodeLogo, noise, WHITE } from "../lib/codeLogo";
 import type { Page } from "../lib/leaving";
+import { Haze } from "./haze";
 import { type Colour, PURE, rgb, Sheet } from "./sheet";
 import "./updating.css";
 
@@ -47,6 +48,7 @@ interface Told {
 /* ── What there is ─ */
 
 const crystal = new CodeLogo($<HTMLCanvasElement>("crystal"));
+const haze = new Haze($<HTMLCanvasElement>("haze"));
 const sheet = new Sheet($<HTMLCanvasElement>("letters"));
 const crumbs = $<HTMLCanvasElement>("crumbs").getContext("2d")!;
 const line = $<HTMLCanvasElement>("line").getContext("2d")!;
@@ -65,7 +67,7 @@ let states = new Map<Cell, State>();
 const at = { width: 0, height: 0, x: 0, y: 0, size: 0, unit: 1, window: { x: 0, y: 0, w: 0, h: 0 }, logo: { x: 0, y: 0, size: 0 }, blast: 1, straight: 1 };
 
 type Phase = "burst" | "gather" | "snap" | "failed";
-const now = { phase: "burst" as Phase, clock: 0, since: 0, began: 0, seed: 0, built: 0, pull: 1, dim: 0, hit: 0, card: 0, struck: false, left: false, quiet: false, light: false };
+const now = { phase: "burst" as Phase, clock: 0, since: 0, began: 0, seed: 0, built: 0, dark: 0, pull: 1, dim: 0, hit: 0, card: 0, struck: false, left: false, quiet: false, light: false };
 let real = 0;
 let arrived: { size?: number } | null = null;
 let failure = { why: "", back: true };
@@ -84,6 +86,7 @@ function lay(size: number) {
   crystal.layout(size);
   const all = old.size > 0 && [...old.values()].every((s) => s.lit > 0.5) ? 1 : 0;
   states = new Map(crystal.cells.map((cell) => [cell, { lit: all, flash: 0, order: clamp(cell.reach * 0.72 + cell.seed * 0.3) }]));
+  haze.lay(at.x, at.y, size);
   at.size = size;
   at.unit = size / 620;
 }
@@ -112,7 +115,7 @@ function place(told: Told) {
   const beside = Math.min(at.x + at.size * 0.43, at.width - 200);
   $("log").style.left = `${beside}px`;
   $("log").style.top = `${at.y}px`;
-  $("log").style.width = `${Math.min(280, at.width - beside - 12)}px`;
+  $("log").style.maxWidth = `${Math.min(280, at.width - beside - 12)}px`;
 }
 
 /* ── The letters in the air ─ */
@@ -369,7 +372,7 @@ const building: Change = (cell, look) => {
 
 let drawn = 0;
 function drawCrystal(dt: number) {
-  const el = $("crystal");
+  const el = $<HTMLCanvasElement>("crystal");
   const t = now.clock;
   const snapping = now.phase === "snap";
   const pulled = closing();
@@ -391,6 +394,9 @@ function drawCrystal(dt: number) {
   const shake = now.quiet ? 0 : pulled < 1 ? pulled ** 3 * 2 : a > 0.5 ? 0 : Math.exp(-a * 9) * 5;
   const move = () => between(-shake, shake);
   el.style.transform = `translate(${at.x - at.size / 2 + move()}px, ${at.y - at.size / 2 + move()}px) scale(${squeeze * spring})`;
+  // It comes as the letters gather, and leaves with the crystal, when the new window has its own.
+  if (now.phase !== "burst") now.dark = Math.min(1, now.dark + dt * 1.6);
+  haze.draw(el, eased(now.dark), t, now.light);
 }
 
 /* ── What is written under it ─ */
@@ -621,7 +627,8 @@ async function begin() {
       go("failed");
     }),
     listen("leave", async () => {
-      await $("crystal").animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, fill: "forwards", easing: "ease-in-out" }).finished;
+      const fade = (id: string) => $(id).animate({ opacity: 0 }, { duration: 110, fill: "forwards", easing: "ease-in-out" }).finished;
+      await Promise.all(["crystal", "haze"].map(fade));
       for (let n = 0; n < 2; n++) await frame();
       goOn("gone");
     }),

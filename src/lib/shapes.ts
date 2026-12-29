@@ -185,11 +185,11 @@ const SHAPES: [id: string, name: string, shape: Shape][] = [
   ["insideout", "Inside out", insideOut],
   ["knot", "Knot", knot],
   ["crystals", "Two crystals", crystals],
-  ["oneside", "One-sided band", oneSide],
+  ["oneside", "Möbius strip", oneSide],
   ["twister", "Hourglass", twister],
   ["crystal4", "4D crystal", crystal4],
   ["rings", "Three rings", rings],
-  ["bottle", "Bottle in itself", bottle],
+  ["bottle", "Klein bottle", bottle],
 ];
 
 /* One shape flowing into the next. */

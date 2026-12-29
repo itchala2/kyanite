@@ -5,6 +5,7 @@
   --ink: #e6efff;
   --ink-2: #a9bddd;
   --halo: 0 0 6px #020612, 0 0 14px #020612cc;
+  --behind: 2 8 28;
   color-scheme: dark;
   background: transparent;
 }
@@ -14,6 +15,7 @@
   --ink: #0c1c3d;
   --ink-2: #38507d;
   --halo: 0 0 8px #eef4fbcc;
+  --behind: 238 244 251;
 }
 
 * {
@@ -33,6 +35,7 @@ body {
   display: none !important;
 }
 
+#haze,
 #crumbs,
 #letters,
 #crystal,
@@ -167,6 +170,31 @@ body {
 #acts button:focus-visible {
   outline: 1px solid var(--kyanite);
   outline-offset: 2px;
+}
+
+/* The same haze as behind the crystal. Eased, so that no edge of it can be seen. */
+#card::before,
+#log::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -52px -80px;
+  background: radial-gradient(
+    closest-side,
+    rgb(var(--behind) / 0.62),
+    rgb(var(--behind) / 0.58) 17%,
+    rgb(var(--behind) / 0.46) 33%,
+    rgb(var(--behind) / 0.31) 50%,
+    rgb(var(--behind) / 0.16) 67%,
+    rgb(var(--behind) / 0.04) 83%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.is-light #card::before,
+.is-light #log::before {
+  opacity: 0.6;
 }
 
 /* Details: a note in the margin, beside the crystal. */

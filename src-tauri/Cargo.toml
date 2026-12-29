@@ -1,6 +1,6 @@
 [package]
 name = "kyanite"
-version = "0.4.2"
+version = "0.4.3"
 description = "Your own models, on your own machine"
 edition = "2021"
 license = "AGPL-3.0-only"
