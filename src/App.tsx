@@ -13,7 +13,10 @@ import { type Actions, Reply } from "./components/Reply";
 import { SettingsNav, SettingsPage, type Tab } from "./components/SettingsPage";
 import { IS_DESKTOP, Titlebar } from "./components/Titlebar";
 import { RawModel } from "./components/RawModel";
-import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take, usable } from "./lib/api";
+import { api, ask, type Attachment, type Given, lighter, type Lora, type Preset, roomFor, type Chat, type ChatLine, HERE, type Call, callId, type Message, type Model, type Overview, type ServerState, type Settings, type Shelf, type Skill, sound, type Step, type Take, usable, type Wish } from "./lib/api";
+import { condense, full, GO_ON, joined, upTo } from "./lib/condense";
+import { useFollow } from "./lib/follow";
+import { Condensed, Condensing } from "./components/Condensed";
 import { alterCall, asMarkdown, blank, copy, nameFor, presetOf, taken, takesOf, whole } from "./lib/chats";
 import { asOffered, isPrism, offered, type Offered, ruleFor } from "./lib/tools";
 import { bringForward, chatWindows, onNews, popOut, POPPED, type Queued, tellWindows, windowOf } from "./lib/windows";
@@ -42,9 +45,6 @@ const INSTEAD = "instead";
 const TOLD = "kyanite.told-tray";
 const keyOf = (model: { place: string; id: string }) => `${model.place}::${model.id}`;
 
-const SUM_UP =
-  "Sum up our conversation so far, so that you could carry on from the summary alone. Keep every fact, decision, name, number and piece of code that may still matter, and what is still open. Write only the summary.";
-
 export default function App() {
   const [reached, setReached] = useState(true);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -64,6 +64,8 @@ export default function App() {
   const [openId, setOpenId] = useState(() => Object.keys(chats)[0]);
   const [busy, setBusy] = useState<string | null>(null);
   const [condensing, setCondensing] = useState<string | null>(null);
+  /** How much of that chat was read, in percent. null while the summary is written. */
+  const [share, setShare] = useState<number | null>(null);
   /** By chat: what was said while it was busy. */
   const [queue, setQueue] = useState<Record<string, Queued[]>>({});
   /** A chat that is done, and has more waiting. */
@@ -563,15 +565,78 @@ export default function App() {
       stop.signal.throwIfAborted();
       if (context) put(id, (c) => ({ ...c, messages: c.messages.map((m, n) => (n === c.messages.length - 2 ? { ...m, kyanite: context.slice(0, roomFor(size)) } : m)) }));
       let written = 0;
+      const itself = size !== null && model.place === HERE && latestSettings.current?.condense !== false;
+      let gaveUp = false;
+      /** Condenses what can be. Says whether there is more room now. */
+      const makeRoom = async () => {
+        const now = latest.current[id];
+        const end = itself && !gaveUp ? upTo(now, size!) : null;
+        if (end === null) return false;
+        try {
+          await sumUp(id, end, stop.signal);
+          return true;
+        } catch (why) {
+          if (stop.signal.aborted) throw why;
+          // It may do without yet, and is not asked for a summary again with every step.
+          gaveUp = true;
+          return false;
+        }
+      };
       for (let turn = 1; ; turn++) {
-        const before = written;
         const room = lighter(latest.current[id], size, heading);
         if (room !== latest.current[id]) put(id, () => room);
-        const wishes = await ask(latest.current[id], model, stop.signal, (reply) => {
-          if (reply.stats) written = before + reply.stats.tokens;
-          on(reply.stats ? { ...reply, stats: { ...reply.stats, tokens: written } } : reply);
-        }, { named: (name) => (writingId.current = name), tools, size });
-        flush();
+        while (itself && !gaveUp && (await full(latest.current[id], model, size!, tools)) && (await makeRoom()));
+        stop.signal.throwIfAborted();
+        // What it wrote before there was no more room, when it goes on after that.
+        let begun = "";
+        let wishes: Wish[] = [];
+        for (;;) {
+          const before = written;
+          let cut: "memory" | "limit" | undefined;
+          let more = "";
+          const now = latest.current[id];
+          const asked: Chat = begun ? { ...now, effort: "off", messages: [...now.messages, { role: "user", text: GO_ON }] } : now;
+          try {
+            wishes = await ask(asked, model, stop.signal, (reply) => {
+              if (reply.stats) written = before + reply.stats.tokens;
+              on({
+                ...reply,
+                ...(begun && reply.thinking !== undefined ? { thinking: latest.current[id].messages.at(-1)?.thinking } : {}),
+                ...(begun && reply.text !== undefined ? { text: joined(begun, (more = reply.text), false) } : {}),
+                ...(reply.stats ? { stats: { ...reply.stats, tokens: written } } : {}),
+              });
+            }, { named: (name) => (writingId.current = name), tools, size, cut: (at) => (cut = at) });
+          } catch (why) {
+            // Refused for being too long, which the count did not foresee.
+            if (stop.signal.aborted || !/exceed.*context|context.*exceed/i.test(String(why)) || !(await makeRoom())) throw why;
+            continue;
+          }
+          if (begun) on({ text: joined(begun, more, true) });
+          flush();
+          if (!cut) break;
+          // A tool it was still asking for is not whole, and is asked for again.
+          if (wishes.some((w) => !sound(w.args))) wishes = [];
+          if (wishes.length) break;
+          if (cut === "memory" && (await makeRoom())) {
+            // From the last whole word, so that the two parts meet. A reply with a set shape is written anew.
+            const said = asked.format ? "" : (latest.current[id].messages.at(-1)?.text ?? "");
+            begun = said.replace(/\S+$/, "") || said;
+            alter((m) => ({ ...m, text: begun, ...(begun ? {} : { thinking: undefined }) }));
+            continue;
+          }
+          on({
+            note:
+              cut === "limit"
+                ? now.maxTokens !== null
+                  ? "It reached the longest reply set in Chat settings."
+                  : "It was cut off: at the most the model can remember, or at the longest reply allowed there."
+                : itself
+                  ? "The model's memory is full, and there was nothing left to condense. More Chat memory in Settings gives it more room."
+                  : 'The model\'s memory is full. Condense the chat to make room, then say "go on".',
+          });
+          flush();
+          break;
+        }
         if (!wishes.length) break;
         const calls = wishes.map((wish): Call => {
           const tool = tools.find((t) => t.name === wish.name);
@@ -766,27 +831,31 @@ export default function App() {
     tellWindows({ type: "show-chat", id: next.id, answer: answers });
   };
 
-  const condense = async () => {
+  /** Has the picked model sum up a chat up to message `end`, and shows that it does. */
+  const sumUp = async (id: string, end: number, signal: AbortSignal) => {
+    setShare(0);
+    setCondensing(id);
+    try {
+      await condense(latest.current[id], end, model!, size, signal, setShare, (condensed) => latest.current[id] && save(put(id, (c) => ({ ...c, condensed }))));
+    } finally {
+      setCondensing(null);
+    }
+  };
+  /** Asked for by hand. */
+  const condenseNow = async () => {
     if (!model || model.raw || running.current) return;
     const id = openId;
-    const asked = latest.current[id];
     // The last exchange stays word for word.
-    const upTo = asked.messages.length - 2;
+    const end = latest.current[id].messages.findLastIndex((m) => m.role === "user");
     const stop = new AbortController();
     halt.current = stop;
     running.current = id;
-    setCondensing(id);
-    let summary = "";
     try {
-      const before = { ...asked, messages: [...asked.messages.slice(0, upTo), { role: "user" as const, text: SUM_UP }], effort: "off", maxTokens: 1500 };
-      await ask(before, model, stop.signal, (reply) => (summary = reply.text ?? summary), { size });
-      if (!summary.trim()) throw new Error("The model gave no summary, so nothing was changed.");
-      save(put(id, (c) => ({ ...c, condensed: { upTo, summary: summary.trim() } })));
+      await sumUp(id, end, stop.signal);
     } catch (why) {
       if (!stop.signal.aborted) tell(why);
     }
     running.current = null;
-    setCondensing(null);
     if (!stop.signal.aborted && queued.current[id]) setDue(id);
   };
 
@@ -799,6 +868,7 @@ export default function App() {
       if (n >= now.messages.length - 2) {
         const reply = now.messages[n + 1];
         put(openId, (c) => ({ ...c, messages: [...c.messages.slice(0, n), message] }));
+        follow.toEnd();
         answer(openId, reply ? takesOf(reply) : []);
       } else {
         // Later messages would be lost, so the change is made in a copy.
@@ -809,6 +879,7 @@ export default function App() {
     again: () => {
       const last = latest.current[openId].messages.at(-1)!;
       put(openId, (c) => ({ ...c, messages: c.messages.slice(0, -1) }));
+      follow.toEnd();
       answer(openId, takesOf(last));
     },
     show: (n, at) => save(put(openId, (c) => ({ ...c, messages: c.messages.map((m, i) => (i === n && m.takes ? { ...m, ...m.takes[at], at } : m)) }))),
@@ -909,25 +980,8 @@ export default function App() {
     return () => window.removeEventListener("keydown", press);
   }, []);
 
-  // Follows the reply down as it is written, unless the page was scrolled up to read.
-  const scroller = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  useEffect(() => {
-    following.current = true;
-  }, [openId, chat.messages.length, page]);
-  useEffect(() => {
-    const el = scroller.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [chat, page]);
-  // Some of it grows by itself, like the change a tool asks about.
-  const column = useRef<HTMLDivElement>(null);
   const answering = busy === chat.id;
-  useEffect(() => {
-    if (!column.current || !answering) return;
-    const grown = new ResizeObserver(() => following.current && scroller.current?.scrollTo(0, scroller.current.scrollHeight));
-    grown.observe(column.current);
-    return () => grown.disconnect();
-  }, [answering, page]);
+  const follow = useFollow(openId, page === "chat" && has, chat, answering || condensing === chat.id);
 
   // Nothing but setting up until there is an engine and a model, unless Kyanite was clearly in use before.
   const [setUp, setSetUp] = useState(() => !!POPPED || !!localStorage.getItem(SET_UP));
@@ -1049,11 +1103,8 @@ export default function App() {
                   <>
                     <div
                       className="messages"
-                      ref={scroller}
-                      onScroll={(e) => {
-                        const el = e.currentTarget;
-                        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-                      }}
+                      ref={follow.box}
+                      {...follow.on}
                     >
                       {empty ? (
                         <div className="hello">
@@ -1084,16 +1135,12 @@ export default function App() {
                           )}
                         </div>
                       ) : (
-                        <div className="column" ref={column}>
+                        <div className="column" ref={follow.column}>
                           {chat.messages.map((message, n) => {
                             const writing = n === chat.messages.length - 1 && busy === chat.id && message.role === "assistant";
                             return [
                               chat.condensed?.upTo === n && (
-                                <details key="condensed" className="condensed">
-                                  <summary>Everything above is remembered as a summary</summary>
-                                  <p>{chat.condensed.summary}</p>
-                                  {idle && <button onClick={() => save(put(chat.id, (c) => ({ ...c, condensed: undefined })))}>Remember it word for word again</button>}
-                                </details>
+                                <Condensed key="condensed" it={chat.condensed} again={!!settings?.condense && model?.place === HERE} onBack={idle ? () => save(put(chat.id, (c) => ({ ...c, condensed: undefined }))) : undefined} />
                               ),
                               <Reply
                                 key={`${chat.id} ${n}`}
@@ -1103,13 +1150,24 @@ export default function App() {
                                 free={idle}
                                 writing={writing}
                                 loading={writing && stage === "loading"}
+                                condensing={writing && condensing === chat.id}
                                 act={act}
                               />,
                             ];
                           })}
+                          {condensing === chat.id && <Condensing share={share} loading={stage === "loading"} />}
                         </div>
                       )}
                     </div>
+                    {follow.away && (
+                      <div className="to-end">
+                        <button onClick={follow.toEnd} aria-label="To the end of the chat">
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M8 3v10M3.8 8.8 8 13l4.2-4.2" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
                     <Composer
                       key={chat.id}
                       chatId={chat.id}
@@ -1117,14 +1175,17 @@ export default function App() {
                       sees={info ? info.sees : (model?.vision ?? null)}
                       hears={info ? info.hears : model?.vision === false ? false : null}
                       busy={busy === chat.id || condensing === chat.id}
-                      elsewhere={condensing ? "Condensing the chat" : busy && busy !== chat.id ? (asking ? "Another chat is waiting for your OK" : "Another chat is being answered") : null}
+                      elsewhere={condensing && condensing !== chat.id ? "Another chat is being condensed" : busy && busy !== chat.id ? (asking ? "Another chat is waiting for your OK" : "Another chat is being answered") : null}
                       prompts={settings?.prompts ?? []}
                       skills={skills}
                       folder={!!chat.work}
                       onSkills={() => toSettings("skills")}
                       onPrompts={() => toSettings("prompts")}
                       queue={queue[chat.id] ?? []}
-                      onSend={(...what) => void send(chat.id, ...what).catch(tell)}
+                      onSend={(...what) => {
+                        follow.toEnd();
+                        void send(chat.id, ...what).catch(tell);
+                      }}
                       onQueue={(text, files, skills) => alterQueue(chat.id, (now) => [...now, { id: callId(), text, files, skills }])}
                       onNow={(it) => sendNow(chat.id, it)}
                       onUnqueue={(it) => alterQueue(chat.id, (now) => now.filter((q) => q !== it))}
@@ -1159,7 +1220,7 @@ export default function App() {
                           size={size}
                           writing={busy === chat.id ? (last?.stats?.tokens ?? 0) : null}
                           condensing={!!condensing}
-                          onCondense={condense}
+                          onCondense={condenseNow}
                         />
                       }
                     />

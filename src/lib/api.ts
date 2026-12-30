@@ -351,6 +351,8 @@ export interface Place {
   label: string;
   base_url: string;
   api_key_env: string;
+  /** Its key is kept in Windows' own store for passwords. */
+  key: boolean;
   /** An engine you added, and not one of the other places. */
   engine: boolean;
   /** What starts it. Empty: you do. */
@@ -391,6 +393,8 @@ export interface Settings {
   work: { mode: Mode; recent: string[]; turns: number; patience: number };
   /** Keeps the speech model loaded for as long as the app is open. */
   speech_keep: boolean;
+  /** Condenses a chat by itself when the model's memory is nearly full. */
+  condense: boolean;
   update_look: boolean;
   /** Closing the window leaves the app running, with an icon in the system tray. */
   keep_running: boolean;
@@ -521,7 +525,15 @@ export interface Chat {
   skills: Given[];
   work: Work | null;
   /** What was said before message `upTo` is sent as this summary, to make room. Nothing is deleted. */
-  condensed?: { upTo: number; summary: string };
+  condensed?: Condensed;
+}
+
+export interface Condensed {
+  upTo: number;
+  summary: string;
+  /** How many tokens what it stands for took, and how many it takes itself. Not known for older ones. */
+  tokens?: number;
+  takes?: number;
 }
 
 export interface ChatLine {
@@ -640,6 +652,10 @@ export const api = {
   toolsReady: (ids: string[], wait = 0) => call<Record<string, ServerState>>("/tools/ready", { ids, wait }),
   restartTools: (id: string) => call("/tools/restart", { id }),
   callTool: (server: string, tool: string, args: unknown, signal: AbortSignal) => call<{ text: string; images: string[]; failed: boolean }>("/tools/call", { server, tool, args }, "POST", signal),
+  /** Keeps the key of a place, or forgets it when it is empty. */
+  placeKey: (id: string, key: string) => call("/places/key", { id, key }),
+  /** Asks a place for its models. Fails with why it gave none. */
+  placeCheck: (id: string) => call<{ models: number }>("/places/check", { id }),
   answerNow: (id: string) => call<{ done: boolean }>("/answer-now", { id }),
   /** Asks where to put it, and saves it there. */
   save: (name: string, what: { text: string } | { data: string } | { file: string }) => call<{ saved: boolean }>("/save", { name, ...what }),
@@ -710,7 +726,7 @@ function givenTo(call: Call): string {
 }
 
 /** About how many tokens a chat takes. A picture counts for a set amount. */
-const takes = (chat: Chat, size: number) => JSON.stringify(asSent(chat, size, true)).replace(/data:[^"]+/g, "x".repeat(2800)).length / 3.4;
+export const takes = (chat: Chat, size: number | null) => JSON.stringify(asSent(chat, size, "steps")).replace(/data:[^"]+/g, "x".repeat(2800)).length / 3.4;
 
 /**
  * A chat with the oldest of what its tools said left out, once the model's memory is nearly full.
@@ -742,8 +758,14 @@ function yours(m: Message): string | Part[] {
   return media.length ? [{ type: "text", text: wording(m) }, ...media] : wording(m);
 }
 
-/** A chat as a model is sent it. `local`: to the engine here, which wants to see what was thought between tools. */
-export function asSent(chat: Chat, size: number | null = null, local = false): unknown[] {
+/**
+ * What it thought that a model is sent back: what it thought between tools, as the engine here wants it,
+ * or with every reply, as some services insist on. Others refuse a request with any of it.
+ */
+export type Thoughts = "none" | "steps" | "all";
+
+/** A chat as a model is sent it. */
+export function asSent(chat: Chat, size: number | null = null, thoughts: Thoughts = "none"): unknown[] {
   const system = standing(chat);
   const out: { role: string; content: string | Part[]; [more: string]: unknown }[] = system ? [{ role: "system", content: system }] : [];
   // Many models take no two messages of yours in a row, as after a reply stopped before its first word.
@@ -758,7 +780,7 @@ export function asSent(chat: Chat, size: number | null = null, local = false): u
       out.push({
         role: "assistant",
         content: step.text,
-        ...(local && step.thinking ? { reasoning_content: step.thinking } : {}),
+        ...(thoughts === "all" || (thoughts === "steps" && step.thinking) ? { reasoning_content: step.thinking ?? "" } : {}),
         tool_calls: step.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: givenTo(c) } })),
       });
       for (const c of step.calls) out.push({ role: "tool", tool_call_id: c.id, content: resultFor(c, roomFor(size)) });
@@ -768,7 +790,7 @@ export function asSent(chat: Chat, size: number | null = null, local = false): u
       for (const added of step.said ?? []) say(yours({ ...added, text: `${ADDED}\n\n${added.text}` }));
     }
     if (m.role === "user") say(yours(m));
-    else if (m.text) out.push({ role: m.role, content: m.text });
+    else if (m.text) out.push({ role: m.role, content: m.text, ...(thoughts === "all" ? { reasoning_content: m.thinking ?? "" } : {}) });
   }
   return out;
 }
@@ -808,15 +830,29 @@ export function shape(format: Format | null, local: boolean): Record<string, unk
   return { response_format: { type: "json_schema", json_schema: { name: "reply", strict: true, schema } } };
 }
 
+/** Places that turned out to want all that was thought sent back. */
+const wantThoughts = new Set<string>();
+
 /** Sends a chat to a model and tells `on` how the reply stands each time more of it arrives. Gives back the tools it wants used, if any. */
 export async function ask(
   chat: Chat,
   model: Model,
   signal: AbortSignal,
   on: (reply: Partial<Take>) => void,
-  { named, tools = [], size = null }: { named?: (id: string) => void; tools?: Offered[]; size?: number | null } = {},
+  {
+    named,
+    tools = [],
+    size = null,
+    cut,
+  }: {
+    named?: (id: string) => void;
+    tools?: Offered[];
+    size?: number | null;
+    /** It had to stop before it was done: at the model's memory, or at a limit on how long a reply may be. */
+    cut?: (at: "memory" | "limit") => void;
+  } = {},
 ): Promise<Wish[]> {
-  const answer = await reach("/chat", {
+  const post = (thoughts: Thoughts) => reach("/chat", {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json" },
@@ -824,7 +860,7 @@ export async function ask(
       chat: chat.id,
       place: model.place,
       model: model.id,
-      messages: asSent(chat, size, model.place === HERE),
+      messages: asSent(chat, size, thoughts),
       ...(tools.length ? { tools: asOffered(tools) } : {}),
       // The shape holds for its thinking too, which would then be all it says.
       effort: chat.format ? "off" : chat.effort,
@@ -835,7 +871,17 @@ export async function ask(
       ...shape(chat.format, model.place === HERE),
     }),
   });
-  if (!answer.ok || !answer.body) throw new Error((await answer.json().catch(() => ({}))).error ?? "The model did not answer.");
+  const why = async (): Promise<string> => (await answer.json().catch(() => ({}))).error ?? "The model did not answer.";
+  let answer = await post(model.place === HERE ? "steps" : wantThoughts.has(model.place) ? "all" : "none");
+  if (!answer.ok && model.place !== HERE) {
+    const said = await why();
+    if (!said.includes("reasoning_content")) throw new Error(said);
+    // It wants what was thought sent back, or will not have it: the other way, then.
+    const wants = !wantThoughts.delete(model.place);
+    if (wants) wantThoughts.add(model.place);
+    answer = await post(wants ? "all" : "none");
+  }
+  if (!answer.ok || !answer.body) throw new Error(await why());
   // Said once, for what was just given, and not again with every reply after it.
   const given = chat.messages.slice(-2).some((m) => m.images?.length || m.files?.some((f) => f.kind !== "text") || m.steps?.some((s) => s.calls.some((c) => c.images?.length) || s.said?.some((a) => a.files?.some((f) => f.kind !== "text"))));
   if (given && answer.headers.get("x-pictures-left-out")) on({ note: "This model cannot take pictures or sound, so it was sent the words only." });
@@ -847,6 +893,8 @@ export async function ask(
   let pieces = 0;
   let began = 0;
   let finished = false;
+  let short = false;
+  let whole = 0;
   let id = "";
   const wishes: Wish[] = [];
   for (;;) {
@@ -891,10 +939,11 @@ export async function ask(
         wish.args += piece.function?.arguments ?? "";
       }
       if (choice?.finish_reason) finished = true;
-      if (choice?.finish_reason === "length") on({ note: "It ran out of room: the reply limit or the model's memory was reached." });
+      if (choice?.finish_reason === "length") short = true;
       if (part.usage || part.timings) {
         const tokens = part.usage?.completion_tokens ?? part.timings?.predicted_n ?? pieces;
         const seconds = (performance.now() - began) / 1000;
+        whole = part.usage?.total_tokens ?? whole;
         on({ stats: { tokens, perSecond: part.timings?.predicted_per_second ?? (seconds > 0 ? tokens / seconds : 0), context: part.usage?.total_tokens } });
       }
     }
@@ -907,6 +956,7 @@ export async function ask(
   }
   on({ reading: undefined });
   if (!finished) throw new Error("The model stopped in the middle of its reply.");
+  if (short) cut?.(size && whole >= size * 0.97 ? "memory" : "limit");
   return wishes.filter((w) => w?.name).map((w) => ({ ...w, id: w.id || callId() }));
 }
 

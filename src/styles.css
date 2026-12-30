@@ -723,6 +723,32 @@ h3 {
   overflow-y: auto;
 }
 
+.to-end {
+  position: relative;
+  height: 0;
+}
+
+.to-end button {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--text-2);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+}
+
+.to-end button:hover {
+  border-color: var(--kyanite);
+  color: var(--text);
+}
+
 .column {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1836,6 +1862,62 @@ h3 {
   color: var(--kyanite);
 }
 
+.condensed .muted {
+  padding: 6px 0 0;
+}
+
+.condensed .markdown {
+  padding: 10px 0;
+}
+
+.condensing {
+  display: grid;
+  gap: 11px;
+  max-width: 340px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.condensing > p {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.condensing:not(.has-icon) > p {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+.condensing-bar {
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line-strong);
+}
+
+.condensing-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--kyanite);
+  transition: width 0.3s ease-out;
+}
+
+/* Read in full, and nobody knows how long the summary gets: light goes along it. */
+.condensing-bar.is-writing i {
+  background: linear-gradient(90deg, var(--kyanite-deep) 30%, var(--kyanite-pale) 50%, var(--kyanite-deep) 70%) 0 0 / 300% 100%;
+  animation: along 1.7s linear infinite;
+}
+
+@keyframes along {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
 /* ── The list of chats: finding and changing them ── */
 
 .find {
@@ -2177,7 +2259,8 @@ kbd {
 }
 
 .tool-menu small.is-bad,
-.set-row p.is-bad {
+.set-row p.is-bad,
+.set-row span.is-bad {
   color: var(--bad);
 }
 

@@ -192,6 +192,7 @@ export const Reply = memo(function Reply({
   free,
   writing,
   loading,
+  condensing,
   act,
 }: {
   message: Message;
@@ -202,6 +203,8 @@ export const Reply = memo(function Reply({
   free: boolean;
   writing: boolean;
   loading: boolean;
+  /** Room is being made for the rest of it, which is told below it. */
+  condensing: boolean;
   act: Actions;
 }) {
   const [opened, setOpened] = useState<boolean | null>(null);
@@ -212,7 +215,7 @@ export const Reply = memo(function Reply({
   const { text, thinking, stats, problem, note, stopped, model, takes, at = 0, steps = [] } = message;
   const changed = steps.flatMap((s) => s.calls).filter((c) => c.files);
   const using = steps.at(-1)?.calls.some((c) => ["waiting", "asking", "running"].includes(c.state));
-  const pondering = writing && !!thinking && !text;
+  const pondering = writing && !condensing && !!thinking && !text;
   const icon = pondering && thinks === "on";
   // Thinking is open while it is all there is to see, and folds away as the answer starts, unless you chose otherwise.
   const show = opened ?? pondering;
@@ -258,7 +261,7 @@ export const Reply = memo(function Reply({
         </div>
       )}
       {text && <Markdown text={text} />}
-      {writing && !text && !thinking && !using && <p className="waiting">{loading ? "Loading the model" : `${steps.length ? "Carrying on" : "Reading"}${message.reading ? ` ${message.reading}%` : ""}`}</p>}
+      {writing && !condensing && !text && !thinking && !using && <p className="waiting">{loading ? "Loading the model" : `${steps.length ? "Carrying on" : "Reading"}${message.reading ? ` ${message.reading}%` : ""}`}</p>}
       {problem && <p className="banner is-bad">{problem}</p>}
       {note && <p className="muted">{note}</p>}
       <footer>

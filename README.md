@@ -22,7 +22,7 @@ Kyanite runs AI models on your own PC. You can chat with them, or give them a fo
 - Takes pictures, PDFs, Office files, code and more. Whether a model can see pictures depends on the model.
 - Talk as well as type. Speech-to-text runs on your PC too, in English, and you can use a speech model of your own for other languages.
 - Shows how much of a model is on your graphics card, and has switches that can make some models faster.
-- Shows how full the model's memory is, and can condense a long chat so it can go on.
+- Shows how full the model's memory is, and condenses a long chat by itself so it can go on.
 
 ![Asking a model to say "I am alive", and it does](docs/chat.png)
 

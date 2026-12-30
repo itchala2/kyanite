@@ -10,11 +10,14 @@ use std::{collections::{BTreeMap, HashMap}, fs, io, path::{Path, PathBuf}};
 pub struct Place {
     pub id: String,
     pub label: String,
-    /// With or without a trailing `/v1`.
+    /// With or without a trailing `/v1`. One that names its own version, as `/api/v4`, is taken as it is.
     pub base_url: String,
     /// The name of the environment variable that holds its key. The key itself is never kept here.
     #[serde(default)]
     pub api_key_env: String,
+    /// Its key is in Windows' store for passwords, see `keys.rs`.
+    #[serde(default)]
+    pub key: bool,
     /// An engine somebody added, shown under Engine and not among the other places.
     #[serde(default)]
     pub engine: bool,
@@ -25,13 +28,16 @@ pub struct Place {
 
 impl Place {
     pub fn address(&self, path: &str) -> String {
-        format!("{}/v1/{path}", self.base_url.trim_end_matches('/').trim_end_matches("/v1"))
+        let base = self.base_url.trim_end_matches('/');
+        let versioned = base.split('/').skip(3).any(|part| part.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())));
+        if versioned { format!("{base}/{path}") } else { format!("{base}/v1/{path}") }
     }
 
     pub fn with_key(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match std::env::var(&self.api_key_env) {
-            Ok(key) if !self.api_key_env.is_empty() => request.bearer_auth(key),
-            _ => request,
+        let named = (!self.api_key_env.is_empty()).then(|| std::env::var(&self.api_key_env).ok()).flatten();
+        match named.or_else(|| self.key.then(|| crate::keys::get(&self.id)).flatten()) {
+            Some(key) => request.bearer_auth(key),
+            None => request,
         }
     }
 }
@@ -174,6 +180,8 @@ pub struct Settings {
     pub context: u32,
     /// Minutes without a word before the graphics card is freed. 0: never.
     pub sleep_minutes: u32,
+    /// Has a model sum up the older part of a chat when its memory is nearly full. The window does it.
+    pub condense: bool,
     pub defaults: Defaults,
     pub prompts: Vec<Prompt>,
     pub servers: Vec<Server>,
@@ -203,6 +211,7 @@ impl Default for Settings {
             engine_path: String::new(),
             context: 16384,
             sleep_minutes: 0,
+            condense: true,
             defaults: Defaults::default(),
             prompts: vec![],
             servers: vec![],
@@ -363,9 +372,21 @@ mod tests {
     }
 
     #[test]
+    fn an_address_gets_a_version_unless_it_has_one() {
+        let at = |base: &str| Place { id: "a".into(), label: "A".into(), base_url: base.into(), api_key_env: String::new(), key: false, engine: false, command: String::new() }.address("models");
+        assert_eq!(at("http://10.0.0.2:8080"), "http://10.0.0.2:8080/v1/models");
+        assert_eq!(at("http://10.0.0.2:8080/v1/"), "http://10.0.0.2:8080/v1/models");
+        assert_eq!(at("https://a.example/api"), "https://a.example/api/v1/models");
+        assert_eq!(at("https://a.example/api/v4"), "https://a.example/api/v4/models");
+        assert_eq!(at("https://a.example/v1beta/openai"), "https://a.example/v1beta/openai/models");
+        assert_eq!(at("https://v2.example/vision"), "https://v2.example/vision/v1/models");
+    }
+
+    #[test]
     fn old_settings_still_open() {
         let kept: Settings = serde_json::from_str(r#"{"tuning":{"m":{"context":8192}}}"#).unwrap();
         assert_eq!(kept.tuning["m"].context, Some(8192));
         assert_eq!(kept.model_folders.len(), 1);
+        assert!(kept.condense);
     }
 }

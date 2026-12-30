@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { UpdateSettings } from "./Updates";
 import { EngineSetup, EngineVersion } from "./EngineSetup";
 import { ACCENTS, drift, DRIFT_SECONDS, setDrift, useAccent } from "../lib/accent";
-import { api, HERE, type Lora, type Model, type Overview, type Preset, type ServerState, type Settings, type Shelf, type Tuning, usable } from "../lib/api";
+import { api, HERE, type Lora, type Model, type Overview, type Place, type Preset, type ServerState, type Settings, type Shelf, type Tuning, usable } from "../lib/api";
 import { usePref } from "../lib/prefs";
 import { THINKING } from "../lib/shapes";
 import { MODES } from "../lib/work";
@@ -54,7 +54,7 @@ const GROUPS: { name: string; tabs: { id: Tab; name: string; words: string }[] }
     tabs: [
       { id: "explore", name: "Explore", words: "find search get new download hugging face huggingface gguf models" },
       { id: "models", name: "My models", words: "folder gguf memory context graphics card gpu vram ram layers loaded unload lora add-on options speed faster expert cache moe guess ahead speculative" },
-      { id: "defaults", name: "Model defaults", words: "chat memory context sleep idle free graphics card" },
+      { id: "defaults", name: "Model defaults", words: "chat memory context condense compact summary full sleep idle free graphics card" },
       { id: "places", name: "Other places", words: "remote server address key api blade linux computer ollama cloud provider" },
       { id: "api", name: "Local model API", words: "server openai anthropic port key cors network log share programs" },
     ],
@@ -172,7 +172,7 @@ export function SettingsPage({
     api: () => <ShareSettings settings={settings!} change={change} onProblem={setProblem} />,
     storage: () => <StorageSettings home={overview?.home ?? ""} act={act} onLines={onLines} onProblem={setProblem} />,
     update: () => <UpdateSettings settings={settings!} update={overview?.update} waiting={waiting} change={change} onProblem={setProblem} />,
-    places: () => <Places settings={settings!} change={change} />,
+    places: () => <Places settings={settings!} change={change} onModels={onModels} />,
     prompts: () => <Prompts settings={settings!} change={change} />,
     look: () => <Look settings={settings!} change={change} />,
     speech: () => <Talking settings={settings!} overview={overview} change={change} onProblem={setProblem} />,
@@ -242,6 +242,9 @@ function Defaults({ settings, change }: { settings: Settings; change: Change }) 
       <div className="card">
         <Row title="Chat memory" about="How many tokens a model remembers, unless it has its own setting below. More uses more of the graphics card.">
           <Field value={settings.context.toString()} aria-label="Chat memory in tokens" onSave={(v) => change({ context: Math.max(512, whole(v) ?? settings.context) })} />
+        </Row>
+        <Row title="Condense long chats" about="When a model's memory is nearly full, it sums up the older part of the chat and remembers that instead, so you can keep going. You still see everything.">
+          <Switch label="Condense long chats" on={settings.condense} onChange={(condense) => change({ condense })} />
         </Row>
         <Row wide title="Free the graphics card when idle" about="The model loads again by itself when you next say something.">
           <Picks
@@ -417,25 +420,99 @@ function Models({ onFind, settings, overview, models, loras, change, onProblem }
   );
 }
 
-function Places({ settings, change }: { settings: Settings; change: Change }) {
-  const [adding, setAdding] = useState({ label: "", url: "", key: "" });
+/** One of them, with whether it can be used right now. */
+function OnePlace({ place, change, onModels, onRemove }: { place: Place; change: (now: Place) => Promise<boolean>; onModels: () => Promise<void>; onRemove: () => void }) {
+  const [stands, setStands] = useState<{ ok: boolean; says: string } | null>(null);
+  const [key, setKey] = useState<string | null>(null);
+  const [turn, setTurn] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    setStands(null);
+    api.placeCheck(place.id).then(
+      ({ models }) => !gone && setStands({ ok: true, says: models === 1 ? "Ready, with 1 model." : `Ready, with ${models} models.` }),
+      (why: Error) => !gone && setStands({ ok: false, says: why.message }),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [place.id, place.base_url, place.key, turn]);
+  const keep = async () => {
+    try {
+      await api.placeKey(place.id, key!.trim());
+    } catch (why) {
+      return setStands({ ok: false, says: (why as Error).message });
+    }
+    // The other way to give a key would go first.
+    if (!place.key || place.api_key_env) await change({ ...place, key: true, api_key_env: "" });
+    setKey(null);
+    setTurn((n) => n + 1);
+    void onModels();
+  };
+  return (
+    <div className="card">
+      <Row title={place.label} about={<><code>{place.base_url}</code> <span className={stands && !stands.ok ? "is-bad" : ""}>{stands?.says ?? "Looking"}</span></>}>
+        <div className="setup-row">
+          <button className="button" onClick={() => setKey(key === null ? "" : null)}>
+            {place.key || place.api_key_env ? "Change key" : "Add a key"}
+          </button>
+          <button className="button" onClick={onRemove}>
+            Remove
+          </button>
+        </div>
+      </Row>
+      {key !== null && (
+        <form
+          className="setup-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void keep();
+          }}
+        >
+          <input required autoFocus type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste the key here" aria-label={`Key for ${place.label}`} />
+          <button className="button is-primary" type="submit">
+            Save
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+const NO_PLACE = { label: "", url: "", key: "", variable: "" };
+
+function Places({ settings, change, onModels }: { settings: Settings; change: Change; onModels: () => Promise<void> }) {
+  const [adding, setAdding] = useState(NO_PLACE);
+  const [bad, setBad] = useState<string | null>(null);
+  const add = async () => {
+    setBad(null);
+    const id = fresh();
+    const key = adding.key.trim();
+    try {
+      if (key) await api.placeKey(id, key);
+    } catch (why) {
+      return setBad((why as Error).message);
+    }
+    const place: Place = { id, label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: adding.variable.trim(), key: !!key, engine: false, command: "" };
+    if (await change({ places: [...settings.places, place] })) setAdding(NO_PLACE);
+    else if (key) void api.placeKey(id, "").catch(() => {});
+  };
   return (
     <>
-      <p className="lead">Another computer, or anything that speaks the OpenAI format, like Ollama. What you say to its models is sent there.</p>
+      <p className="lead">Another computer, or an online service you have a key for. Anything that speaks the OpenAI format works, like Ollama. What you say to its models is sent there, and a service charges you for it itself.</p>
       {settings.places.filter((p) => !p.engine).map((place) => (
-        <div key={place.id} className="card">
-          <Row title={place.label} about={<code>{place.base_url}</code>}>
-            <button className="button" onClick={() => change({ places: settings.places.filter((p) => p.id !== place.id) })}>
-              Remove
-            </button>
-          </Row>
-        </div>
+        <OnePlace
+          key={place.id}
+          place={place}
+          onModels={onModels}
+          change={(now) => change({ places: settings.places.map((p) => (p.id === now.id ? now : p)) })}
+          onRemove={() => void change({ places: settings.places.filter((p) => p.id !== place.id) })}
+        />
       ))}
       <form
         className="card"
         onSubmit={(e) => {
           e.preventDefault();
-          change({ places: [...settings.places, { id: fresh(), label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: adding.key.trim(), engine: false, command: "" }] }).then((ok) => ok && setAdding({ label: "", url: "", key: "" }));
+          void add();
         }}
       >
         <Row title="Name">
@@ -444,9 +521,16 @@ function Places({ settings, change }: { settings: Settings; change: Change }) {
         <Row title="Address">
           <input required value={adding.url} onChange={(e) => setAdding({ ...adding, url: e.target.value })} placeholder="http://10.0.0.2:8080" aria-label="Address" />
         </Row>
-        <Row title="Key variable" about="Only if it needs a key: the name of the environment variable that holds it, not the key itself.">
-          <input value={adding.key} onChange={(e) => setAdding({ ...adding, key: e.target.value })} placeholder="optional" aria-label="Environment variable with its key" />
+        <Row title="Key" about="Only if it needs one. It is kept in Windows' own store for passwords, and sent only to this address.">
+          <input type="password" autoComplete="off" value={adding.key} disabled={!!adding.variable} onChange={(e) => setAdding({ ...adding, key: e.target.value })} placeholder="optional" aria-label="Key" />
         </Row>
+        <details className="tool-more">
+          <summary>Advanced</summary>
+          <Row title="Key variable" about="In place of the key: the name of an environment variable that holds it.">
+            <input value={adding.variable} disabled={!!adding.key} onChange={(e) => setAdding({ ...adding, variable: e.target.value })} placeholder="optional" aria-label="Environment variable with its key" />
+          </Row>
+        </details>
+        {bad && <p className="muted is-bad">{bad}</p>}
         <button className="button is-primary" type="submit">
           Add this place
         </button>

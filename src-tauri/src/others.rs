@@ -41,9 +41,21 @@ pub struct Others {
 
 /// The models it says it has.
 pub async fn models(http: &reqwest::Client, place: &Place) -> Option<Vec<String>> {
-    let answer = place.with_key(http.get(place.address("models"))).timeout(Duration::from_secs(4)).send().await.ok()?.error_for_status().ok()?;
-    let said: Value = answer.json().await.ok()?;
-    Some(said["data"].as_array()?.iter().filter_map(|m| m["id"].as_str()).map(str::to_owned).collect())
+    ask_models(http, place, 4).await.ok()
+}
+
+/// The same, with why there are none.
+pub async fn ask_models(http: &reqwest::Client, place: &Place, seconds: u64) -> Result<Vec<String>, String> {
+    let answer = place.with_key(http.get(place.address("models"))).timeout(Duration::from_secs(seconds)).send().await.map_err(|_| "It does not answer. Check the address.")?;
+    match answer.status().as_u16() {
+        200..=299 => {}
+        401 | 403 if place.key || !place.api_key_env.is_empty() => return Err("It did not accept the key.".into()),
+        401 | 403 => return Err("It needs a key.".into()),
+        code => return Err(format!("It answers, but gives no list of models ({code}). Check the address.")),
+    }
+    let said: Value = answer.json().await.map_err(|_| "It answers, but not in the OpenAI format. Check the address.")?;
+    let list = said["data"].as_array().ok_or("It answers, but not in the OpenAI format. Check the address.")?;
+    Ok(list.iter().filter_map(|m| m["id"].as_str()).map(str::to_owned).collect())
 }
 
 /// What was last seen of each engine, by id: where it answered and the models it had, to choose from while it does not run.

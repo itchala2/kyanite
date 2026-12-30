@@ -1,6 +1,6 @@
 //! The local endpoint the window talks to, on this computer only.
 
-use crate::{downloads::Downloads, engine::{self, Engine, Info, Stage}, hub, prism::Link, models::{self, Model}, originals, others::{self, Others}, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
+use crate::{downloads::Downloads, engine::{self, Engine, Info, Stage}, hub, keys, prism::Link, models::{self, Model}, originals, others::{self, Others}, setup::{self, Setup}, share::Door, skills, speech::{self, Ear}, store::{self, Settings}, tools::Hub, update::Updates, usage, work::{self, Bench}};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, Request},
@@ -123,6 +123,7 @@ pub async fn serve(state: State) {
         .route("/api/other/{what}", post(other))
         .route("/api/helper/{what}", post(helper))
         .route("/api/chat", post(chat))
+        .route("/api/places/{what}", post(place))
         .route("/api/answer-now", post(answer_now))
         .route("/api/count", post(count))
         .route("/api/tools", get(|s: Ctx| async move { Json(s.tools.all()) }))
@@ -269,8 +270,13 @@ async fn change_settings(s: Ctx, Json(part): Json<Value>) -> Answer {
             return Err(wrong(format!("{} needs a command to start it, or an address that starts with http:// or https://", server.name)));
         }
     }
-    let before = store::settings().speech_model;
+    let had = store::settings();
+    let before = had.speech_model;
     store::save_settings(&settings).map_err(wrong)?;
+    // The key of a place goes with it.
+    for gone in had.places.iter().filter(|p| p.key && !settings.places.iter().any(|now| now.id == p.id && now.key)) {
+        let _ = keys::forget(&gone.id);
+    }
     s.tools.sync();
     s.door.sync();
     let running = s.others.status();
@@ -455,6 +461,23 @@ async fn other(s: Ctx, Path(what): Path<String>, Json(body): Json<Value>) -> Ans
         }
         "stop" => s.others.stop(),
         "log" => return Ok(Json(json!(s.others.log()))),
+        _ => return Err(wrong("There is nothing by that name.")),
+    }
+    Ok(Json(json!({})))
+}
+
+/// Keeps the key of a place, or sees whether it can be used.
+async fn place(s: Ctx, Path(what): Path<String>, Json(ask): Json<Value>) -> Answer {
+    let of = |name: &str| ask[name].as_str().unwrap_or_default();
+    match what.as_str() {
+        "key" if !store::plain(of("id")) => return Err(wrong("That is not a place.")),
+        "key" if of("key").is_empty() => keys::forget(of("id")).map_err(wrong)?,
+        "key" => keys::put(of("id"), of("key")).map_err(wrong)?,
+        "check" => {
+            let place = store::settings().places.into_iter().find(|p| p.id == of("id")).ok_or_else(|| wrong("That place is no longer in Settings."))?;
+            let found = others::ask_models(&s.http, &place, 10).await.map_err(wrong)?;
+            return Ok(Json(json!({ "models": found.len() })));
+        }
         _ => return Err(wrong("There is nothing by that name.")),
     }
     Ok(Json(json!({})))
@@ -741,7 +764,7 @@ mod tests {
     #[test]
     fn addresses_work_with_and_without_v1() {
         for base in ["http://10.0.0.2:8080", "http://10.0.0.2:8080/", "http://10.0.0.2:8080/v1", "http://10.0.0.2:8080/v1/"] {
-            let place = crate::store::Place { id: "b".into(), label: "Blade".into(), base_url: base.into(), api_key_env: String::new(), engine: false, command: String::new() };
+            let place = crate::store::Place { id: "b".into(), label: "Blade".into(), base_url: base.into(), api_key_env: String::new(), key: false, engine: false, command: String::new() };
             assert_eq!(place.address("models"), "http://10.0.0.2:8080/v1/models");
         }
     }

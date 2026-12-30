@@ -36,7 +36,7 @@ export function Engines({ settings, overview, change, onModels }: { settings: Se
   };
   const add = async () => {
     const id = `e-${Date.now().toString(36)}`;
-    const engine: Place = { id, label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: "", engine: true, command: adding.command.trim() };
+    const engine: Place = { id, label: adding.label.trim(), base_url: adding.url.trim(), api_key_env: "", key: false, engine: true, command: adding.command.trim() };
     if (!(await change({ places: [...settings.places, engine] }))) return;
     setAdding(NOTHING);
     void test(id);

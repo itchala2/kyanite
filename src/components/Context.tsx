@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, asSent, type Chat, type Count, resultFor, roomFor, skillWords, wording } from "../lib/api";
 import { workWords } from "../lib/work";
 import { asOffered, type Offered } from "../lib/tools";
@@ -55,13 +55,15 @@ export function Context({
   const [count, setCount] = useState<Count | null>(null);
   const still = writing === null;
   const { texts, media } = useMemo(() => split(chat, tools, size), [chat, tools, size]);
+  const counted = useRef(chat.condensed);
   useEffect(() => {
-    // Not while a reply is being written: it would be counted dozens of times over.
-    if (!still) return;
+    // Not while a reply is being written: it would be counted dozens of times over. Only when it was condensed meanwhile.
+    if (!still && counted.current === chat.condensed) return;
+    counted.current = chat.condensed;
     let gone = false;
     const timer = setTimeout(() => {
       if (!model || !ready || !(chat.messages.length || tools.length)) return setCount(null);
-      api.count(model, asSent(chat, size, true), tools, texts).then((said) => !gone && setCount(said.exact ? said : null), () => !gone && setCount(null));
+      api.count(model, asSent(chat, size, "steps"), tools, texts).then((said) => !gone && setCount(said.exact ? said : null), () => !gone && setCount(null));
     }, 250);
     return () => {
       gone = true;

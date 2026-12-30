@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Dictation } from "../lib/dictation";
 import { api, type Attachment, type Prompt, type Skill } from "../lib/api";
 import { read } from "../lib/files";
 import { type Recording, record } from "../lib/mic";
@@ -84,7 +85,16 @@ export function Composer({
   onPrompts: () => void;
   onSkills: () => void;
 }) {
-  const [text, setText] = useState(() => drafts.get(chatId)?.text ?? "");
+  const [text, putText] = useState(() => drafts.get(chatId)?.text ?? "");
+  const dictation = useRef<Dictation | null>(null);
+  /** Changes the text by hand. What is being said goes on after it. */
+  const setText = (next: string | ((now: string) => string)) => {
+    const said = dictation.current;
+    if (!said) return putText(next);
+    const now = typeof next === "string" ? next : next(said.shown);
+    said.change(now);
+    putText(now);
+  };
   const [files, setFiles] = useState<Attachment[]>(() => drafts.get(chatId)?.files ?? []);
   const [picked, setPicked] = useState<Skill[]>(() => drafts.get(chatId)?.skills ?? []);
   /** Which skill in the list Enter takes, and whether the list was sent away. */
@@ -124,28 +134,44 @@ export function Composer({
   const [hearing, setHearing] = useState<"starting" | "on" | "finishing" | null>(null);
   const loud = useRef<number[]>([]);
   const recording = useRef<Recording | null>(null);
-  /** What was written before and after the place the words go. */
-  const around = useRef(["", ""]);
+  /** Where you are in the box, to be put back there once the words are in. */
+  const caret = useRef<[number, number] | null>(null);
+  const typing = useRef(false);
   const gone = useRef(false);
-  const joined = (said: string) => {
-    const [before, after] = around.current;
-    if (!said) return before + after;
-    return before + (before && !/\s$/.test(before) ? " " : "") + said + (after && !/^\s/.test(after) ? " " : "") + after;
+  const hear = (all: string) => {
+    const said = dictation.current!;
+    const el = box.current;
+    const point = said.point;
+    const was = said.shown.length;
+    const now = said.hear(all);
+    if (el && now !== el.value) {
+      // Before the words it stays, after them it moves along with what is there.
+      const move = (at: number) => (at < point ? at : Math.max(0, at + now.length - was));
+      caret.current = [move(el.selectionStart), move(el.selectionEnd)];
+    }
+    putText(now);
+    return now;
   };
+  useLayoutEffect(() => {
+    if (caret.current && document.activeElement === box.current) box.current!.setSelectionRange(...caret.current);
+    caret.current = null;
+  }, [text]);
   const talk = async () => {
     setBad(null);
     loud.current = [];
     const el = box.current!;
-    around.current = [text.slice(0, el.selectionStart), text.slice(el.selectionEnd)];
+    dictation.current = new Dictation(text, el.selectionStart, el.selectionEnd);
     setHearing("starting");
     try {
       const mine = await record({
-        text: (said) => setText(joined(said)),
+        // Not into the middle of a letter that takes several keys.
+        text: (said) => void (typing.current || !dictation.current || hear(said)),
         level: (now) => loud.current.push(now),
         silent: () => setBad("No sound is coming in. Settings, under Talking, has which microphone is used."),
         ended: (why) => {
           if (why) {
             recording.current = null;
+            dictation.current = null;
             setHearing(null);
             setBad(why);
           } else void hush();
@@ -155,6 +181,7 @@ export function Composer({
       recording.current = mine;
       setHearing("on");
     } catch (why) {
+      dictation.current = null;
       setHearing(null);
       setBad((why as Error).message);
     }
@@ -166,13 +193,12 @@ export function Composer({
     recording.current = null;
     setHearing("finishing");
     try {
-      const all = joined(await mine.stop());
-      setText(all);
-      return all;
+      return hear(await mine.stop());
     } catch (why) {
       setBad((why as Error).message);
       return null;
     } finally {
+      dictation.current = null;
       setHearing(null);
       setTimeout(() => box.current?.focus());
     }
@@ -312,8 +338,8 @@ export function Composer({
         rows={1}
         autoFocus
         value={text}
-        // Two would be writing in it at once.
-        readOnly={hearing !== null}
+        onCompositionStart={() => (typing.current = true)}
+        onCompositionEnd={() => (typing.current = false)}
         placeholder={over ? "Drop it here" : hearing === "starting" ? "Waiting for the microphone" : hearing ? "Listening" : ready ? (busy ? "Add something while it works" : picked.length ? "What should it do?" : skills.length ? "Say something, or type / for a skill" : "Say something") : "Pick a model first"}
         onChange={(e) => write(e.target.value)}
         onPaste={(e) => {
